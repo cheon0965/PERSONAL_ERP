@@ -1,5 +1,6 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
 import * as React from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -28,7 +29,6 @@ import {
   type ManagedRecurringRuleDetailItem,
   type ManagedRecurringRuleItem,
   mergeRecurringRuleItem,
-  recurringRuleDetailQueryKey,
   recurringRulesQueryKey,
   updateRecurringRule
 } from '../api/recurring-rules.api';
@@ -125,27 +125,14 @@ export function RecurringRuleForm({
 
       return createRecurringRule(payload, fallback);
     },
-    onSuccess: async (saved, variables) => {
+    onSuccess: async (saved) => {
       queryClient.setQueryData<ManagedRecurringRuleItem[]>(
         recurringRulesQueryKey,
         (current) => mergeRecurringRuleItem(current, saved)
       );
 
       if (!webRuntime.demoFallbackEnabled) {
-        const invalidations = [
-          queryClient.invalidateQueries({ queryKey: recurringRulesQueryKey }),
-          queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
-        ];
-
-        if (variables.mode === 'edit' && variables.recurringRuleId) {
-          invalidations.push(
-            queryClient.invalidateQueries({
-              queryKey: recurringRuleDetailQueryKey(variables.recurringRuleId)
-            })
-          );
-        }
-
-        await Promise.all(invalidations);
+        await invalidateWorkspaceQueries(queryClient, 'recurring');
       }
     }
   });

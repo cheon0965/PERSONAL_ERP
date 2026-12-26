@@ -572,6 +572,7 @@ export function createAccountingPeriodSnapshotsPrismaMock(
       },
       createMany: async (args: {
         data: Array<{
+          id?: string;
           snapshotKind: 'OPENING' | 'CLOSING';
           openingSnapshotId?: string | null;
           closingSnapshotId?: string | null;
@@ -582,7 +583,9 @@ export function createAccountingPeriodSnapshotsPrismaMock(
       }) => {
         for (const line of args.data) {
           state.balanceSnapshotLines.push({
-            id: `balance-snapshot-line-${state.balanceSnapshotLines.length + 1}`,
+            id:
+              line.id ??
+              `balance-snapshot-line-${state.balanceSnapshotLines.length + 1}`,
             snapshotKind: line.snapshotKind,
             openingSnapshotId: line.openingSnapshotId ?? null,
             closingSnapshotId: line.closingSnapshotId ?? null,

@@ -54,6 +54,15 @@ export class UpdateCollectedTransactionUseCase {
       postedJournalEntryId: existing.postedJournalEntryId
     });
 
+    const sameSource =
+      command.type === existing.type &&
+      command.fundingAccountId === existing.fundingAccountId &&
+      (command.ledgerTransactionTypeId === undefined ||
+        command.ledgerTransactionTypeId === existing.ledgerTransactionTypeId);
+    const categoryId =
+      command.categoryId === undefined
+        ? existing.categoryId
+        : command.categoryId;
     const [fundingAccountExists, categoryExists] = await Promise.all([
       this.referenceOwnership.fundingAccountExistsInWorkspace(
         command.tenantId,
@@ -63,7 +72,7 @@ export class UpdateCollectedTransactionUseCase {
       this.referenceOwnership.categoryExistsInWorkspace(
         command.tenantId,
         command.ledgerId,
-        command.categoryId
+        categoryId ?? undefined
       )
     ]);
 
@@ -91,10 +100,18 @@ export class UpdateCollectedTransactionUseCase {
         amountWon: command.amountWon,
         businessDate: new Date(command.businessDate),
         fundingAccountId: command.fundingAccountId,
-        ledgerTransactionTypeId: command.ledgerTransactionTypeId,
-        counterpartyFundingAccountId: command.counterpartyFundingAccountId,
-        fundingAccountDirection: command.fundingAccountDirection,
-        categoryId: command.categoryId,
+        ledgerTransactionTypeId:
+          command.ledgerTransactionTypeId ??
+          (sameSource ? existing.ledgerTransactionTypeId : undefined),
+        counterpartyFundingAccountId:
+          command.counterpartyFundingAccountId === undefined && sameSource
+            ? (existing.counterpartyFundingAccountId ?? undefined)
+            : (command.counterpartyFundingAccountId ?? undefined),
+        fundingAccountDirection:
+          command.fundingAccountDirection === undefined && sameSource
+            ? (existing.fundingAccountDirection ?? undefined)
+            : (command.fundingAccountDirection ?? undefined),
+        categoryId,
         memo: command.memo
       }
     );

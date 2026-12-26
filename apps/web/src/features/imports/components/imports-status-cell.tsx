@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import Link from 'next/link';
 import { Button, Typography } from '@mui/material';
 import { GridActionCell } from '@/shared/ui/data-grid-cell';
@@ -13,6 +14,7 @@ export function ImportedRowStatusCell({
   row: ImportedRowTableItem;
   onPrepare: (row: ImportedRowTableItem) => void;
 }) {
+  const { canEdit } = useWorkspaceAccess();
   if (row.collectionSummary) {
     return (
       <GridActionCell>
@@ -47,7 +49,12 @@ export function ImportedRowStatusCell({
   }
 
   return (
-    <Button size="small" variant="contained" onClick={() => onPrepare(row)}>
+    <Button
+      size="small"
+      variant="contained"
+      disabled={!canEdit}
+      onClick={() => onPrepare(row)}
+    >
       거래 등록
     </Button>
   );

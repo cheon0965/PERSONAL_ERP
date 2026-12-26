@@ -26,6 +26,9 @@ type SnapshotUpsertArgs = {
 };
 
 type TransactionClient = {
+  $queryRaw(): Promise<Array<{ id: string }>>;
+  accountingPeriod: { findFirst(): Promise<{ status: 'LOCKED' }> };
+  closingSnapshot: { findUnique(): Promise<{ id: string }> };
   financialStatementSnapshot: {
     upsert(args: SnapshotUpsertArgs): Promise<unknown>;
   };
@@ -43,6 +46,9 @@ test('PrismaFinancialStatementGenerationAdapter upserts statement snapshots atom
       const transactionSnapshots = [...committedSnapshots];
 
       await callback({
+        $queryRaw: async () => [{ id: 'period-locked-1' }],
+        accountingPeriod: { findFirst: async () => ({ status: 'LOCKED' }) },
+        closingSnapshot: { findUnique: async () => ({ id: 'closing-1' }) },
         financialStatementSnapshot: {
           upsert: async (args: SnapshotUpsertArgs) => {
             upsertAttemptCount += 1;
@@ -78,6 +84,7 @@ test('PrismaFinancialStatementGenerationAdapter upserts statement snapshots atom
       tenantId: 'tenant-1',
       ledgerId: 'ledger-1',
       periodId: 'period-locked-1',
+      sourceClosingSnapshotId: 'closing-1',
       currency: 'KRW',
       payloads: [
         [
@@ -107,3 +114,37 @@ function buildPayload(label: string): FinancialStatementPayload {
     notes: []
   };
 }
+
+test('Statement generation rejects a snapshot replaced between reading and saving the period', async () => {
+  const prisma = {
+    $transaction: async (callback: (tx: TransactionClient) => Promise<void>) =>
+      callback({
+        $queryRaw: async () => [{ id: 'period-locked-1' }],
+        accountingPeriod: { findFirst: async () => ({ status: 'LOCKED' }) },
+        closingSnapshot: { findUnique: async () => ({ id: 'new-closing' }) },
+        financialStatementSnapshot: {
+          upsert: async () =>
+            assert.fail('Stale statements must not be persisted')
+        }
+      })
+  };
+  const adapter = new PrismaFinancialStatementGenerationAdapter(
+    prisma as never
+  );
+  await assert.rejects(
+    adapter.upsertStatementSnapshots({
+      tenantId: 'tenant-1',
+      ledgerId: 'ledger-1',
+      periodId: 'period-locked-1',
+      sourceClosingSnapshotId: 'old-closing',
+      currency: 'KRW',
+      payloads: [
+        [
+          FinancialStatementKind.STATEMENT_OF_FINANCIAL_POSITION,
+          buildPayload('Assets')
+        ]
+      ]
+    }),
+    /원천 마감 스냅샷이 변경/
+  );
+});

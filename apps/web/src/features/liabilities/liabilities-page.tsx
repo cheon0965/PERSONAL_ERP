@@ -1,5 +1,8 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
+
 import * as React from 'react';
 import type { Route } from 'next';
 import Link from 'next/link';
@@ -44,7 +47,8 @@ import {
   fundingAccountsManagementQueryKey,
   getAccountSubjects,
   getCategories,
-  getFundingAccounts
+  getFundingAccounts,
+  referenceDataReadinessQueryKey
 } from '@/features/reference-data/api/reference-data.api';
 import { buildErrorFeedback } from '@/shared/api/fetch-json';
 import { webRuntime } from '@/shared/config/env';
@@ -82,6 +86,11 @@ import {
   updateLiabilityAgreement,
   updateLiabilityRepayment
 } from './liabilities.api';
+import {
+  defaultLiabilitySubjectId,
+  editLiabilitySubjectField
+} from './default-liability-subject';
+import { canEditRepayment, prepareRepaymentInput } from './repayment-edit';
 
 type AgreementDrawerState =
   | { mode: 'create' }
@@ -136,6 +145,7 @@ type AgreementMutationInput = {
 
 type RepaymentMutationInput = {
   mode: 'create' | 'edit';
+  rescheduling: boolean;
   agreementId: string;
   repaymentId?: string;
   payload: UpdateLiabilityRepaymentScheduleRequest;
@@ -150,14 +160,8 @@ const agreementStatusLabelMap: Record<LiabilityAgreementStatus, string> = {
   ARCHIVED: '보관'
 };
 
-const repaymentStatusLabelMap: Record<
-  LiabilityRepaymentScheduleStatus,
-  string
-> = {
+const repaymentStatusLabelMap = {
   SCHEDULED: '예정',
-  PLANNED: '계획',
-  MATCHED: '거래 연결',
-  POSTED: '전표 확정',
   SKIPPED: '건너뜀',
   CANCELLED: '취소'
 };
@@ -186,6 +190,7 @@ export function LiabilitiesPage({
   mode = 'list',
   selectedAgreementId: pinnedAgreementId = null
 }: LiabilitiesPageProps) {
+  const { canEdit } = useWorkspaceAccess();
   const queryClient = useQueryClient();
   const router = useRouter();
   const { notifySuccess } = useAppNotification();
@@ -291,6 +296,17 @@ export function LiabilitiesPage({
 
       await invalidateLiabilityQueries(queryClient);
 
+      if (
+        variables.mode === 'create' &&
+        !variables.payload.liabilityAccountSubjectId
+      ) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: accountSubjectsQueryKey }),
+          queryClient.invalidateQueries({
+            queryKey: referenceDataReadinessQueryKey
+          })
+        ]);
+      }
       if (!isDetailMode && variables.mode === 'create') {
         React.startTransition(() => {
           router.push(buildLiabilityDetailHref(saved.id));
@@ -343,12 +359,19 @@ export function LiabilitiesPage({
 
       return createLiabilityRepayment(agreementId, payload, fallback);
     },
-    onSuccess: async (saved) => {
+    onSuccess: async (saved, { rescheduling }) => {
       queryClient.setQueryData<LiabilityRepaymentScheduleItem[]>(
         liabilityRepaymentsQueryKey(saved.liabilityAgreementId),
         (current) => mergeLiabilityRepaymentItem(current, saved)
       );
       setRepaymentDrawerState(null);
+      if (rescheduling) {
+        notifySuccess(
+          '상환 일정을 다시 등록했습니다. 새 계획을 생성해 주세요.'
+        );
+        await invalidateWorkspaceQueries(queryClient, 'transactions');
+        return;
+      }
       notifySuccess(`${formatDate(saved.dueDate)} 상환 일정을 저장했습니다.`);
 
       await invalidateLiabilityQueries(queryClient);
@@ -394,12 +417,7 @@ export function LiabilitiesPage({
         `${formatDate(response.repayment.dueDate)} 상환 일정을 계획 항목과 수집 거래로 연결했습니다.`
       );
 
-      await Promise.all([
-        invalidateLiabilityQueries(queryClient),
-        queryClient.invalidateQueries({ queryKey: ['plan-items'] }),
-        queryClient.invalidateQueries({ queryKey: ['transactions'] }),
-        queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
-      ]);
+      await invalidateWorkspaceQueries(queryClient, 'transactions');
     },
     onError: (error) => {
       setFeedback(
@@ -411,6 +429,7 @@ export function LiabilitiesPage({
   const agreementColumns = React.useMemo(
     () =>
       buildAgreementColumns({
+        canEdit,
         onEdit: (agreement) => {
           setFeedback(null);
           setAgreementDrawerState({ mode: 'edit', agreement });
@@ -420,13 +439,14 @@ export function LiabilitiesPage({
           setArchiveTarget(agreement);
         }
       }),
-    []
+    [canEdit]
   );
   const repaymentColumns = React.useMemo(
     () =>
       buildRepaymentColumns({
-        busyRepaymentId:
-          generatePlanItemMutation.variables?.repayment.id ?? null,
+        busyRepaymentId: generatePlanItemMutation.isPending
+          ? (generatePlanItemMutation.variables?.repayment.id ?? null)
+          : null,
         onEdit: (repayment) => {
           if (!selectedAgreement) {
             return;
@@ -445,7 +465,7 @@ export function LiabilitiesPage({
           }
 
           setFeedback(null);
-          void generatePlanItemMutation.mutateAsync({
+          generatePlanItemMutation.mutate({
             agreement: selectedAgreement,
             repayment
           });
@@ -557,7 +577,7 @@ export function LiabilitiesPage({
                 setAgreementDrawerState({ mode: 'create' });
               }
         }
-        primaryActionDisabled={isDetailMode && !selectedAgreement}
+        primaryActionDisabled={!canEdit || (isDetailMode && !selectedAgreement)}
         secondaryActionLabel={
           isDetailMode ? '부채 목록 보기' : '계획 항목 보기'
         }
@@ -782,6 +802,7 @@ export function LiabilitiesPage({
                 >
                   <Button
                     variant="outlined"
+                    disabled={!canEdit}
                     onClick={() => {
                       setFeedback(null);
                       setAgreementDrawerState({
@@ -794,7 +815,9 @@ export function LiabilitiesPage({
                   </Button>
                   <Button
                     color="warning"
-                    disabled={selectedAgreement.status === 'ARCHIVED'}
+                    disabled={
+                      !canEdit || selectedAgreement.status === 'ARCHIVED'
+                    }
                     onClick={() => {
                       setFeedback(null);
                       setArchiveTarget(selectedAgreement);
@@ -820,6 +843,7 @@ export function LiabilitiesPage({
                 <Button
                   size="small"
                   variant="contained"
+                  disabled={!canEdit}
                   onClick={() => {
                     setFeedback(null);
                     setRepaymentDrawerState({
@@ -838,7 +862,13 @@ export function LiabilitiesPage({
                 />
               }
               rows={repayments}
-              columns={repaymentColumns}
+              columns={
+                canEdit
+                  ? repaymentColumns
+                  : repaymentColumns.filter(
+                      (column) => column.field !== 'actions'
+                    )
+              }
               height={470}
               rowHeight={64}
             />
@@ -907,6 +937,9 @@ export function LiabilitiesPage({
 
           await saveRepaymentMutation.mutateAsync({
             mode: repaymentDrawerState.mode,
+            rescheduling:
+              repaymentDrawerState.mode === 'edit' &&
+              repaymentDrawerState.repayment.canRescheduleAfterReversal,
             agreementId: repaymentDrawerState.agreement.id,
             repaymentId:
               repaymentDrawerState.mode === 'edit'
@@ -937,7 +970,7 @@ export function LiabilitiesPage({
         }}
         onConfirm={() => {
           if (archiveTarget) {
-            void archiveMutation.mutateAsync(archiveTarget);
+            archiveMutation.mutate(archiveTarget);
           }
         }}
       />
@@ -1047,9 +1080,11 @@ function RepaymentToolbar({
 }
 
 function buildAgreementColumns({
+  canEdit,
   onEdit,
   onArchive
 }: {
+  canEdit: boolean;
   onEdit: (agreement: LiabilityAgreementItem) => void;
   onArchive: (agreement: LiabilityAgreementItem) => void;
 }): GridColDef<LiabilityAgreementItem>[] {
@@ -1122,6 +1157,7 @@ function buildAgreementColumns({
           <Button
             size="small"
             variant="outlined"
+            disabled={!canEdit}
             onClick={() => onEdit(params.row)}
           >
             수정
@@ -1129,7 +1165,7 @@ function buildAgreementColumns({
           <Button
             size="small"
             color="warning"
-            disabled={params.row.status === 'ARCHIVED'}
+            disabled={!canEdit || params.row.status === 'ARCHIVED'}
             onClick={() => onArchive(params.row)}
           >
             보관
@@ -1224,10 +1260,10 @@ function buildRepaymentColumns({
             <Button
               size="small"
               variant="outlined"
-              disabled={params.row.status === 'POSTED'}
+              disabled={!canEditRepayment(params.row)}
               onClick={() => onEdit(params.row)}
             >
-              수정
+              {params.row.canRescheduleAfterReversal ? '일정 재등록' : '수정'}
             </Button>
             <Button
               size="small"
@@ -1300,10 +1336,16 @@ function AgreementDrawer({
       ),
     [accountSubjects, editAgreement?.liabilityAccountSubjectId]
   );
+  const subjectRequired = editAgreement
+    ? editLiabilitySubjectField(editAgreement).required
+    : false;
+  const defaultSubjectId = defaultLiabilitySubjectId(
+    availableLiabilitySubjects
+  );
   const [form, setForm] = React.useState<AgreementFormState>(() =>
     buildDefaultAgreementForm({
       defaultFundingAccountId: availableFundingAccounts[0]?.id ?? '',
-      liabilityAccountSubjectId: availableLiabilitySubjects[0]?.id ?? '',
+      liabilityAccountSubjectId: defaultSubjectId,
       interestExpenseCategoryId: availableExpenseCategories[0]?.id ?? ''
     })
   );
@@ -1322,7 +1364,7 @@ function AgreementDrawer({
       setForm(
         buildDefaultAgreementForm({
           defaultFundingAccountId: availableFundingAccounts[0]?.id ?? '',
-          liabilityAccountSubjectId: availableLiabilitySubjects[0]?.id ?? '',
+          liabilityAccountSubjectId: defaultSubjectId,
           interestExpenseCategoryId: availableExpenseCategories[0]?.id ?? ''
         })
       );
@@ -1330,7 +1372,7 @@ function AgreementDrawer({
   }, [
     availableExpenseCategories,
     availableFundingAccounts,
-    availableLiabilitySubjects,
+    defaultSubjectId,
     drawerState,
     editAgreement
   ]);
@@ -1347,7 +1389,7 @@ function AgreementDrawer({
       open={drawerState !== null}
       onClose={onClose}
       title={drawerState?.mode === 'edit' ? '부채 계약 수정' : '부채 계약 등록'}
-      description="상환 계획 생성에 쓰일 계약 기준과 기본 회계 연결값을 정리합니다."
+      description="계약 등록만으로 대출금 입금이나 부채 전표가 생성되지 않습니다. 상환 전 장부의 차입금 잔액과 계약 원금을 대조해 주세요."
     >
       <form
         onSubmit={async (event) => {
@@ -1363,6 +1405,13 @@ function AgreementDrawer({
           const selectedFundingAccount = availableFundingAccounts.find(
             (item) => item.id === parsed.payload.defaultFundingAccountId
           );
+          if (subjectRequired && !parsed.payload.liabilityAccountSubjectId) {
+            setLocalFeedback({
+              severity: 'error',
+              message: '상환 전표에 사용할 부채 계정과목을 선택해 주세요.'
+            });
+            return;
+          }
           if (!selectedFundingAccount) {
             setLocalFeedback({
               severity: 'error',
@@ -1387,6 +1436,9 @@ function AgreementDrawer({
                     ? drawerState.agreement.id
                     : undefined,
                 defaultFundingAccountName: selectedFundingAccount.name,
+                liabilityAccountSubjectName: availableLiabilitySubjects.find(
+                  (item) => item.id === parsed.payload.liabilityAccountSubjectId
+                )?.name,
                 interestExpenseCategoryName: interestCategory?.name ?? null,
                 feeExpenseCategoryName: feeCategory?.name ?? null
               })
@@ -1556,13 +1608,24 @@ function AgreementDrawer({
               <TextField
                 label="부채 계정과목"
                 select
+                required={subjectRequired}
+                helperText={
+                  editAgreement
+                    ? '원금 상환을 확정하려면 부채 계정을 지정해야 합니다.'
+                    : '계정을 선택하지 않으면 2200 차입금을 사용합니다.'
+                }
                 value={form.liabilityAccountSubjectId}
                 onChange={(event) =>
                   setField('liabilityAccountSubjectId', event.target.value)
                 }
                 fullWidth
               >
-                <MenuItem value="">기본값</MenuItem>
+                {editAgreement && !subjectRequired && (
+                  <MenuItem value="">미지정 유지</MenuItem>
+                )}
+                {!editAgreement && !defaultSubjectId && (
+                  <MenuItem value="">2200 · 차입금 (기본값)</MenuItem>
+                )}
                 {availableLiabilitySubjects.map((subject) => (
                   <MenuItem key={subject.id} value={subject.id}>
                     {subject.code} · {subject.name}
@@ -1675,6 +1738,9 @@ function RepaymentDrawer({
   const [form, setForm] = React.useState<RepaymentFormState>(
     buildDefaultRepaymentForm()
   );
+  const existing =
+    drawerState?.mode === 'edit' ? drawerState.repayment : undefined;
+  const rescheduling = existing?.canRescheduleAfterReversal ?? false;
   const [localFeedback, setLocalFeedback] =
     React.useState<FeedbackAlertValue>(null);
 
@@ -1702,7 +1768,13 @@ function RepaymentDrawer({
     <FormDrawer
       open={drawerState !== null}
       onClose={onClose}
-      title={drawerState?.mode === 'edit' ? '상환 일정 수정' : '상환 일정 추가'}
+      title={
+        rescheduling
+          ? '상환 일정 재등록'
+          : existing
+            ? '상환 일정 수정'
+            : '상환 일정 추가'
+      }
       description={
         drawerState
           ? `${drawerState.agreement.lenderName} ${drawerState.agreement.productName} 계약의 월별 상환 기준을 입력합니다.`
@@ -1724,25 +1796,15 @@ function RepaymentDrawer({
             return;
           }
 
+          const payload = prepareRepaymentInput(parsed.payload, existing);
           try {
             await onSubmit(
-              parsed.payload,
+              payload,
               buildLiabilityRepaymentFallbackItem(
                 drawerState.agreement,
-                parsed.payload,
+                payload,
                 {
-                  id:
-                    drawerState.mode === 'edit'
-                      ? drawerState.repayment.id
-                      : undefined,
-                  linkedPlanItemId:
-                    drawerState.mode === 'edit'
-                      ? drawerState.repayment.linkedPlanItemId
-                      : null,
-                  matchedCollectedTransactionId:
-                    drawerState.mode === 'edit'
-                      ? drawerState.repayment.matchedCollectedTransactionId
-                      : null
+                  id: existing?.id
                 }
               )
             );
@@ -1754,6 +1816,13 @@ function RepaymentDrawer({
         }}
       >
         <Stack spacing={appLayout.cardGap}>
+          {rescheduling && (
+            <Alert severity="info">
+              역분개된 전표와 원거래는 그대로 남습니다. 현재 진행월의 상환일을
+              선택해 저장하면 이전 계획이 제외됩니다. 저장 후 새 계획을 생성해
+              주세요.
+            </Alert>
+          )}
           <Grid container spacing={appLayout.fieldGap}>
             <Grid size={{ xs: 12 }}>
               <TextField
@@ -1802,6 +1871,7 @@ function RepaymentDrawer({
               <TextField
                 label="상태"
                 select
+                disabled={!existing || rescheduling}
                 value={form.status}
                 onChange={(event) =>
                   setField(
@@ -1840,9 +1910,11 @@ function RepaymentDrawer({
           >
             {busy
               ? '저장 중...'
-              : drawerState?.mode === 'edit'
-                ? '수정'
-                : '저장'}
+              : rescheduling
+                ? '일정 재등록'
+                : existing
+                  ? '수정'
+                  : '저장'}
           </Button>
         </Stack>
       </form>
@@ -1892,7 +1964,7 @@ function mapAgreementToForm(
     paymentDay:
       agreement.paymentDay == null ? '' : String(agreement.paymentDay),
     defaultFundingAccountId: agreement.defaultFundingAccountId,
-    liabilityAccountSubjectId: agreement.liabilityAccountSubjectId ?? '',
+    liabilityAccountSubjectId: editLiabilitySubjectField(agreement).value,
     interestExpenseCategoryId: agreement.interestExpenseCategoryId ?? '',
     feeExpenseCategoryId: agreement.feeExpenseCategoryId ?? '',
     status: agreement.status,
@@ -1991,7 +2063,9 @@ function mapRepaymentToForm(
     principalAmount: String(repayment.principalAmount),
     interestAmount: String(repayment.interestAmount),
     feeAmount: String(repayment.feeAmount),
-    status: repayment.status,
+    status: repayment.canRescheduleAfterReversal
+      ? 'SCHEDULED'
+      : repayment.status,
     memo: repayment.memo ?? ''
   };
 }
@@ -2307,8 +2381,5 @@ async function invalidateLiabilityQueries(queryClient: QueryClient) {
     return;
   }
 
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: liabilitiesQueryKey }),
-    queryClient.invalidateQueries({ queryKey: liabilitiesOverviewQueryKey })
-  ]);
+  await invalidateWorkspaceQueries(queryClient, 'liabilities');
 }

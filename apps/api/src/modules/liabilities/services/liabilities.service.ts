@@ -5,7 +5,7 @@ import {
   InternalServerErrorException,
   NotFoundException
 } from '@nestjs/common';
-import { addMoneyWon } from '@personal-erp/money';
+import { subtractMoneyWon, sumMoneyWon } from '@personal-erp/money';
 import type {
   AuthenticatedUser,
   CreateLiabilityAgreementRequest,
@@ -33,19 +33,22 @@ import {
   requirePositiveMoneyWon
 } from '../../../common/money/money-won';
 import { fromPrismaMoneyWon } from '../../../common/money/prisma-money';
+import { ensureBorrowingsAccountSubject } from '../../../common/prisma/ensure-borrowings-account-subject';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { normalizeCaseInsensitiveText } from '../../../common/utils/normalize-unique-key.util';
 import {
   AccountingPeriodWriteGuardPort,
+  lockAccountingPeriod,
+  lockCollectingPeriod,
   readCollectingAccountingPeriodStatuses
 } from '../../accounting-periods/public';
 import {
   buildLiabilityAgreementTitle,
   mapLiabilityAgreementToItem,
-  mapLiabilityRepaymentScheduleToItem
+  mapLiabilityRepaymentScheduleToItem,
+  readReversedRepaymentPlan
 } from '../mappers/liabilities.mapper';
-
-const DEFAULT_LIABILITY_ACCOUNT_SUBJECT_CODE = '2100';
+import { linkRepaymentPlan } from './link-repayment-plan';
 
 const liabilityAgreementInclude =
   Prisma.validator<Prisma.LiabilityAgreementInclude>()({
@@ -75,16 +78,22 @@ const repaymentScheduleInclude =
   Prisma.validator<Prisma.LiabilityRepaymentScheduleInclude>()({
     agreement: {
       select: {
+        status: true,
         lenderName: true,
         productName: true
       }
     },
     linkedPlanItem: {
       select: {
+        status: true,
+        periodId: true,
+        updatedAt: true,
         matchedCollectedTransaction: {
           select: {
             id: true,
-            title: true
+            title: true,
+            status: true,
+            postedJournalEntry: { select: { id: true, status: true } }
           }
         }
       }
@@ -128,7 +137,7 @@ type NormalizedLiabilityAgreementInput = {
 
 type LiabilityAgreementWriteData = Omit<
   NormalizedLiabilityAgreementInput,
-  'lenderName' | 'productName'
+  'lenderName' | 'productName' | 'liabilityAccountSubjectId'
 > & {
   lenderName: string;
   normalizedLenderName: string;
@@ -217,33 +226,32 @@ export class LiabilitiesService {
 
     const items = agreements.map((agreement) => {
       const schedules = agreement.repaymentSchedules;
-      const postedPrincipal = schedules
-        .filter((schedule) => schedule.status === 'POSTED')
-        .reduce(
-          (total, schedule) =>
-            total + fromPrismaMoneyWon(schedule.principalAmount),
-          0
-        );
+      const postedPrincipal = sumMoneyWon(
+        schedules
+          .filter((schedule) => schedule.status === 'POSTED')
+          .map((schedule) => fromPrismaMoneyWon(schedule.principalAmount))
+      );
       const remainingPrincipal = Math.max(
         0,
-        fromPrismaMoneyWon(agreement.principalAmount) - postedPrincipal
+        subtractMoneyWon(
+          fromPrismaMoneyWon(agreement.principalAmount),
+          postedPrincipal
+        )
       );
       const openSchedules = schedules.filter(
         (schedule) =>
           !['POSTED', 'SKIPPED', 'CANCELLED'].includes(schedule.status)
       );
       const currentPeriodDue = period
-        ? openSchedules
-            .filter(
-              (schedule) =>
-                schedule.dueDate >= period.startDate &&
-                schedule.dueDate < period.endDate
-            )
-            .reduce(
-              (total, schedule) =>
-                total + fromPrismaMoneyWon(schedule.totalAmount),
-              0
-            )
+        ? sumMoneyWon(
+            openSchedules
+              .filter(
+                (schedule) =>
+                  schedule.dueDate >= period.startDate &&
+                  schedule.dueDate < period.endDate
+              )
+              .map((schedule) => fromPrismaMoneyWon(schedule.totalAmount))
+          )
         : 0;
 
       return {
@@ -276,13 +284,11 @@ export class LiabilitiesService {
       activeAgreementCount: agreements.filter(
         (agreement) => agreement.status === 'ACTIVE'
       ).length,
-      remainingPrincipalWon: items.reduce(
-        (total, item) => total + item.remainingPrincipalWon,
-        0
+      remainingPrincipalWon: sumMoneyWon(
+        items.map((item) => item.remainingPrincipalWon)
       ),
-      currentPeriodDueWon: items.reduce(
-        (total, item) => total + item.currentPeriodDueWon,
-        0
+      currentPeriodDueWon: sumMoneyWon(
+        items.map((item) => item.currentPeriodDueWon)
       ),
       nextDueDate:
         items
@@ -301,14 +307,25 @@ export class LiabilitiesService {
     const normalized = await this.normalizeAgreementInput(workspace, input);
     await this.assertAgreementUnique(workspace, normalized);
 
-    const created = await this.prisma.liabilityAgreement.create({
-      data: {
-        userId: workspace.userId,
-        tenantId: workspace.tenantId,
-        ledgerId: workspace.ledgerId,
-        ...this.buildAgreementWriteData(normalized)
-      },
-      include: liabilityAgreementInclude
+    const created = await this.prisma.$transaction(async (tx) => {
+      const liabilityAccountSubjectId =
+        normalized.liabilityAccountSubjectId ??
+        (await ensureBorrowingsAccountSubject(tx, workspace));
+      if (!liabilityAccountSubjectId) {
+        throw new ConflictException(
+          '2200 코드가 표준 차입금 계정과 충돌합니다. 사용할 부채 계정과목을 직접 선택해 주세요.'
+        );
+      }
+      return tx.liabilityAgreement.create({
+        data: {
+          userId: workspace.userId,
+          tenantId: workspace.tenantId,
+          ledgerId: workspace.ledgerId,
+          liabilityAccountSubjectId,
+          ...this.buildAgreementWriteData(normalized)
+        },
+        include: liabilityAgreementInclude
+      });
     });
 
     return mapLiabilityAgreementToItem(created);
@@ -327,12 +344,24 @@ export class LiabilitiesService {
     const normalized = await this.normalizeAgreementInput(workspace, input);
     await this.assertAgreementUnique(workspace, normalized, existing.id);
 
-    const updated = await this.prisma.liabilityAgreement.update({
-      where: {
-        id: existing.id
-      },
-      data: this.buildAgreementWriteData(normalized),
-      include: liabilityAgreementInclude
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await this.assertRepaymentCapacity(tx, workspace, existing.id, {
+        kind: 'agreement',
+        principalAmount: normalized.principalAmount
+      });
+      return tx.liabilityAgreement.update({
+        where: { id: existing.id },
+        data: {
+          ...this.buildAgreementWriteData(normalized),
+          // 수정 시 계정이 생략되면 기존 연결(미지정 포함)을 유지한다.
+          ...(normalized.liabilityAccountSubjectId
+            ? {
+                liabilityAccountSubjectId: normalized.liabilityAccountSubjectId
+              }
+            : {})
+        },
+        include: liabilityAgreementInclude
+      });
     });
 
     return mapLiabilityAgreementToItem(updated);
@@ -387,21 +416,25 @@ export class LiabilitiesService {
     input: CreateLiabilityRepaymentScheduleRequest
   ): Promise<LiabilityRepaymentScheduleItem> {
     const workspace = requireCurrentWorkspace(user);
-    const agreement = await this.findAgreementRecord(
-      workspace,
-      liabilityAgreementId
-    );
     const normalized = this.normalizeRepaymentInput(input);
 
-    const created = await this.prisma.liabilityRepaymentSchedule.create({
-      data: {
-        tenantId: workspace.tenantId,
-        ledgerId: workspace.ledgerId,
-        liabilityAgreementId: agreement.id,
-        ...normalized,
+    const created = await this.prisma.$transaction(async (tx) => {
+      await this.assertRepaymentCapacity(tx, workspace, liabilityAgreementId, {
+        kind: 'schedule',
+        dueDate: normalized.dueDate,
+        principalAmount: normalized.principalAmount,
         status: LiabilityRepaymentScheduleStatus.SCHEDULED
-      },
-      include: repaymentScheduleInclude
+      });
+      return tx.liabilityRepaymentSchedule.create({
+        data: {
+          tenantId: workspace.tenantId,
+          ledgerId: workspace.ledgerId,
+          liabilityAgreementId,
+          ...normalized,
+          status: LiabilityRepaymentScheduleStatus.SCHEDULED
+        },
+        include: repaymentScheduleInclude
+      });
     });
 
     return mapLiabilityRepaymentScheduleToItem(created);
@@ -426,22 +459,113 @@ export class LiabilitiesService {
       );
     }
 
-    if (existing.linkedPlanItemId) {
+    const reversed = readReversedRepaymentPlan(existing);
+    if (
+      (existing.linkedPlanItemId || existing.status === 'MATCHED') &&
+      !reversed
+    ) {
       throw new ConflictException(
         '계획 항목과 연결된 상환 예정은 먼저 연결 상태를 확인한 뒤 수정해야 합니다.'
       );
     }
 
+    if (
+      input.status &&
+      !['SCHEDULED', 'SKIPPED', 'CANCELLED'].includes(input.status)
+    ) {
+      throw new BadRequestException(
+        '계획 연결, 거래 매칭, 전표 확정 상태는 해당 작업을 통해서만 변경할 수 있습니다.'
+      );
+    }
+
+    if (reversed && input.status && input.status !== 'SCHEDULED') {
+      throw new BadRequestException(
+        '역분개한 상환 일정은 예정 상태로만 다시 등록할 수 있습니다.'
+      );
+    }
     const normalized = this.normalizeRepaymentInput(input);
-    const updated = await this.prisma.liabilityRepaymentSchedule.update({
-      where: {
-        id: existing.id
-      },
-      data: {
-        ...normalized,
-        status: input.status ?? existing.status
-      },
-      include: repaymentScheduleInclude
+    const status = reversed ? 'SCHEDULED' : (input.status ?? existing.status);
+    const targetPeriod = reversed
+      ? await this.accountingPeriodWriteGuard.assertCollectingDateAllowed(
+          workspace,
+          normalized.dueDate.toISOString().slice(0, 10)
+        )
+      : null;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const scope = {
+        tenantId: workspace.tenantId,
+        ledgerId: workspace.ledgerId
+      };
+      if (reversed && targetPeriod) {
+        // 원천 기간은 마감 상태여도 잠근다. 새 계획을 생성할 기간만 열려 있어야 한다.
+        if (reversed.periodId !== targetPeriod.id) {
+          await lockAccountingPeriod(tx, {
+            ...scope,
+            periodId: reversed.periodId
+          });
+        }
+        await lockCollectingPeriod(tx, { ...scope, periodId: targetPeriod.id });
+      }
+      await this.assertRepaymentCapacity(tx, workspace, liabilityAgreementId, {
+        kind: 'schedule',
+        id: existing.id,
+        dueDate: normalized.dueDate,
+        principalAmount: normalized.principalAmount,
+        status
+      });
+      if (reversed) {
+        // 원거래의 계획 연결과 역분개 이력은 유지한다. 일정 갱신 실패 시 함께 롤백된다.
+        const skipped = await tx.planItem.updateMany({
+          where: {
+            ...scope,
+            id: reversed.planId,
+            periodId: reversed.periodId,
+            updatedAt: reversed.updatedAt,
+            status: 'MATCHED',
+            matchedCollectedTransaction: {
+              is: {
+                ...scope,
+                id: reversed.transactionId,
+                status: 'CORRECTED',
+                postedJournalEntry: {
+                  is: { ...scope, id: reversed.journalId, status: 'REVERSED' }
+                }
+              }
+            }
+          },
+          data: { status: 'SKIPPED' }
+        });
+        if (skipped.count !== 1) {
+          throw new ConflictException(
+            '기존 상환 계획의 연결 상태가 변경되었습니다. 새로고침해 주세요.'
+          );
+        }
+      }
+      const result = await tx.liabilityRepaymentSchedule.updateMany({
+        where: {
+          id: existing.id,
+          ...scope,
+          liabilityAgreementId,
+          linkedPlanItemId: reversed?.planId ?? null,
+          postedJournalEntryId: null,
+          status: existing.status,
+          updatedAt: existing.updatedAt
+        },
+        data: {
+          ...normalized,
+          status,
+          ...(reversed ? { linkedPlanItemId: null } : {})
+        }
+      });
+      if (result.count !== 1) {
+        throw new ConflictException(
+          '상환 일정이 변경되었습니다. 새로고침 후 다시 시도해 주세요.'
+        );
+      }
+      return tx.liabilityRepaymentSchedule.findFirstOrThrow({
+        where: { id: existing.id },
+        include: repaymentScheduleInclude
+      });
     });
 
     return mapLiabilityRepaymentScheduleToItem(updated);
@@ -459,6 +583,11 @@ export class LiabilitiesService {
       repaymentId
     );
 
+    if (repayment.agreement.status !== LiabilityAgreementStatus.ACTIVE) {
+      throw new ConflictException(
+        '활성 부채 계약만 계획 항목으로 생성할 수 있습니다.'
+      );
+    }
     if (repayment.linkedPlanItemId) {
       throw new ConflictException('이미 계획 항목과 연결된 상환 예정입니다.');
     }
@@ -487,6 +616,11 @@ export class LiabilitiesService {
     // 부채 상환 계획 생성은 PlanItem과 수집 거래를 한 번에 만든다.
     // 이후 수집 거래 확정 단계에서 원금/이자/수수료가 실제 전표 라인으로 분리된다.
     const updatedRepayment = await this.prisma.$transaction(async (tx) => {
+      await lockCollectingPeriod(tx, {
+        tenantId: workspace.tenantId,
+        ledgerId: workspace.ledgerId,
+        periodId: period.id
+      });
       const planItem = await tx.planItem.create({
         data: {
           tenantId: workspace.tenantId,
@@ -526,14 +660,14 @@ export class LiabilitiesService {
         }
       });
 
-      await tx.liabilityRepaymentSchedule.update({
-        where: {
-          id: repayment.id
-        },
-        data: {
-          linkedPlanItemId: planItem.id,
-          status: LiabilityRepaymentScheduleStatus.MATCHED
-        }
+      await linkRepaymentPlan(tx, {
+        tenantId: workspace.tenantId,
+        ledgerId: workspace.ledgerId,
+        repaymentId: repayment.id,
+        planItemId: planItem.id,
+        dueDate: repayment.dueDate,
+        amount,
+        fundingAccountId: repayment.agreement.defaultFundingAccountId
       });
 
       const latest = await tx.liabilityRepaymentSchedule.findFirstOrThrow({
@@ -555,6 +689,86 @@ export class LiabilitiesService {
       createdPlanItemId: updatedRepayment.planItemId,
       createdCollectedTransactionId: updatedRepayment.collectedTransactionId
     };
+  }
+
+  private async assertRepaymentCapacity(
+    tx: Prisma.TransactionClient,
+    workspace: WorkspaceScope,
+    agreementId: string,
+    change:
+      | { kind: 'agreement'; principalAmount: number }
+      | {
+          kind: 'schedule';
+          id?: string;
+          dueDate: Date;
+          principalAmount: number;
+          status: LiabilityRepaymentScheduleStatus;
+        }
+  ) {
+    // 계약 감액과 일정 추가·변경을 동일한 계약 행에서 직렬화한다.
+    // MySQL의 첫 일반 조회가 최신 일정을 보도록 트랜잭션 시작 직후 잠근다.
+    const [agreement] = await tx.$queryRaw<
+      Array<{
+        principalAmount: Prisma.Decimal;
+        status: LiabilityAgreementStatus;
+      }>
+    >`SELECT principalAmount, status FROM LiabilityAgreement
+      WHERE id = ${agreementId} AND tenantId = ${workspace.tenantId} AND ledgerId = ${workspace.ledgerId}
+      FOR UPDATE`;
+    if (!agreement) {
+      throw new NotFoundException('Liability agreement not found');
+    }
+    if (
+      change.kind === 'schedule' &&
+      agreement.status !== LiabilityAgreementStatus.ACTIVE
+    ) {
+      throw new ConflictException(
+        '활성 부채 계약에서만 상환 일정을 변경할 수 있습니다.'
+      );
+    }
+
+    const schedules = await tx.liabilityRepaymentSchedule.findMany({
+      where: {
+        tenantId: workspace.tenantId,
+        ledgerId: workspace.ledgerId,
+        liabilityAgreementId: agreementId,
+        ...(change.kind === 'schedule' && change.id
+          ? { id: { not: change.id } }
+          : {})
+      },
+      select: { dueDate: true, principalAmount: true, status: true }
+    });
+    if (
+      change.kind === 'schedule' &&
+      schedules.some(
+        (row) => row.dueDate.getTime() === change.dueDate.getTime()
+      )
+    ) {
+      throw new ConflictException(
+        '같은 부채 계약에 해당 날짜의 상환 일정이 이미 있습니다.'
+      );
+    }
+
+    const limit =
+      change.kind === 'agreement'
+        ? change.principalAmount
+        : fromPrismaMoneyWon(agreement.principalAmount);
+    // 확정된 상환도 원금을 소진한다. 취소·제외된 일정과 이자·수수료는 제외한다.
+    const principalAmounts = schedules
+      .filter((row) => row.status !== 'CANCELLED' && row.status !== 'SKIPPED')
+      .map((row) => fromPrismaMoneyWon(row.principalAmount));
+    if (
+      change.kind === 'schedule' &&
+      change.status !== 'CANCELLED' &&
+      change.status !== 'SKIPPED'
+    ) {
+      principalAmounts.push(change.principalAmount);
+    }
+    if (sumRepaymentAmounts(principalAmounts) > limit) {
+      throw new BadRequestException(
+        '상환 일정의 원금 합계는 계약 원금을 초과할 수 없습니다.'
+      );
+    }
   }
 
   private async findAgreementRecord(
@@ -594,6 +808,7 @@ export class LiabilitiesService {
         agreement: {
           select: {
             id: true,
+            status: true,
             lenderName: true,
             productName: true,
             defaultFundingAccountId: true,
@@ -687,7 +902,6 @@ export class LiabilitiesService {
   ): LiabilityAgreementWriteData {
     return {
       defaultFundingAccountId: input.defaultFundingAccountId,
-      liabilityAccountSubjectId: input.liabilityAccountSubjectId,
       interestExpenseCategoryId: input.interestExpenseCategoryId,
       feeExpenseCategoryId: input.feeExpenseCategoryId,
       lenderName: input.lenderName,
@@ -724,10 +938,11 @@ export class LiabilitiesService {
       input.feeAmount ?? 0,
       '수수료 금액은 0 이상의 안전한 정수여야 합니다.'
     );
-    const totalAmount = addMoneyWon(
-      addMoneyWon(principalAmount, interestAmount),
+    const totalAmount = sumRepaymentAmounts([
+      principalAmount,
+      interestAmount,
       feeAmount
-    );
+    ]);
 
     // 상환 일정은 원금 없이 이자/수수료만 있을 수도 있지만, 전체 금액이 0이면
     // 계획 항목과 수집 거래를 만들 근거가 없으므로 거부한다.
@@ -798,17 +1013,16 @@ export class LiabilitiesService {
     const [
       fundingAccount,
       requestedLiabilitySubject,
-      defaultLiabilitySubject,
       interestCategory,
       feeCategory
     ] = await Promise.all([
       // 기본 출금 자금수단과 선택 참조값을 동시에 확인한다.
-      // 부채 계정과목을 지정하지 않은 경우에는 기본 부채 계정과목을 fallback으로 사용한다.
       this.prisma.account.findFirst({
         where: {
           id: input.defaultFundingAccountId,
           tenantId: workspace.tenantId,
-          ledgerId: workspace.ledgerId
+          ledgerId: workspace.ledgerId,
+          status: 'ACTIVE'
         },
         select: { id: true }
       }),
@@ -826,20 +1040,6 @@ export class LiabilitiesService {
             }
           })
         : null,
-      this.prisma.accountSubject.findFirst({
-        where: {
-          tenantId: workspace.tenantId,
-          ledgerId: workspace.ledgerId,
-          code: DEFAULT_LIABILITY_ACCOUNT_SUBJECT_CODE,
-          subjectKind: AccountSubjectKind.LIABILITY,
-          isActive: true
-        },
-        select: {
-          id: true,
-          subjectKind: true,
-          isActive: true
-        }
-      }),
       input.interestExpenseCategoryId
         ? this.prisma.category.findFirst({
             where: {
@@ -874,10 +1074,8 @@ export class LiabilitiesService {
       fundingAccountExists: Boolean(fundingAccount),
       defaultFundingAccountId:
         fundingAccount?.id ?? input.defaultFundingAccountId,
-      liabilityAccountSubject:
-        requestedLiabilitySubject ?? defaultLiabilitySubject,
-      liabilityAccountSubjectId:
-        (requestedLiabilitySubject ?? defaultLiabilitySubject)?.id ?? null,
+      liabilityAccountSubject: requestedLiabilitySubject,
+      liabilityAccountSubjectId: input.liabilityAccountSubjectId,
       interestExpenseCategory: interestCategory,
       interestExpenseCategoryId: interestCategory?.id ?? null,
       feeExpenseCategory: feeCategory,
@@ -894,14 +1092,15 @@ export class LiabilitiesService {
       throw new NotFoundException('Funding account not found');
     }
 
-    if (!state.liabilityAccountSubject) {
+    if (state.liabilityAccountSubjectId && !state.liabilityAccountSubject) {
       throw new NotFoundException('Liability account subject not found');
     }
 
     if (
-      state.liabilityAccountSubject.subjectKind !==
+      state.liabilityAccountSubject &&
+      (state.liabilityAccountSubject.subjectKind !==
         AccountSubjectKind.LIABILITY ||
-      !state.liabilityAccountSubject.isActive
+        !state.liabilityAccountSubject.isActive)
     ) {
       throw new BadRequestException(
         '부채 계정과목은 활성 부채 계정과목이어야 합니다.'
@@ -947,6 +1146,7 @@ export class LiabilitiesService {
           tenantId: workspace.tenantId,
           ledgerId: workspace.ledgerId,
           flowKind: LedgerTransactionFlowKind.EXPENSE,
+          postingPolicyKey: 'EXPENSE_BASIC',
           isActive: true
         },
         select: {
@@ -962,6 +1162,17 @@ export class LiabilitiesService {
     }
 
     return ledgerTransactionType;
+  }
+}
+
+function sumRepaymentAmounts(amounts: number[]) {
+  try {
+    return sumMoneyWon(amounts);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    throw new BadRequestException(
+      '상환 금액 합계가 안전한 정수 범위를 초과합니다.'
+    );
   }
 }
 

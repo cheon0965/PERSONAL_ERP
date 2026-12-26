@@ -21,6 +21,15 @@ import {
   type AccountSubjectKind,
   type LedgerTransactionFlowKind
 } from '@prisma/client';
+import {
+  fundingBalanceChange,
+  projectCollectedFundingFlows,
+  type FundingFlow
+} from '../../../common/accounting/funding-account-flow';
+import {
+  EFFECTIVE_JOURNAL_ENTRY_STATUSES,
+  isEffectiveJournalEntryStatus
+} from '../../../common/accounting/journal-entry-status';
 import { requireCurrentWorkspace } from '../../../common/auth/required-workspace.util';
 import {
   fromPrismaMoneyWon,
@@ -28,8 +37,24 @@ import {
 } from '../../../common/money/prisma-money';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { mapAccountingPeriodRecordToItem } from '../../accounting-periods/public';
-import { readWorkspaceFundingAccountLiveBalances } from '../../funding-accounts/readers/funding-account-live-balance.reader';
-import { selectOperationalPeriod } from '../../reporting/model/reporting-period-selection';
+import {
+  readWorkspaceFundingAccountLiveBalances,
+  type LiveFundingAccountRecord
+} from '../../funding-accounts/readers/funding-account-live-balance.reader';
+import {
+  planMatchInclude,
+  type PlanMatch,
+  hasPendingMatch
+} from '../../reporting/model/reporting-metrics';
+import {
+  selectTrendPeriods,
+  selectOperationalPeriod
+} from '../../reporting/model/reporting-period-selection';
+import {
+  readJournalCategorySources,
+  type CategorySource,
+  type JournalLink
+} from './journal-category-sources';
 
 const periodInclude = Prisma.validator<Prisma.AccountingPeriodInclude>()({
   openingBalanceSnapshot: {
@@ -58,16 +83,6 @@ type PeriodRecord = Prisma.AccountingPeriodGetPayload<{
   include: typeof periodInclude;
 }>;
 
-type LiveFundingAccountRecord = {
-  id: string;
-  name: string;
-  type: 'BANK' | 'CASH' | 'CARD';
-  balanceWon: number;
-  sortOrder: number;
-  status: 'ACTIVE' | 'INACTIVE' | 'CLOSED';
-  bootstrapStatus?: 'NOT_REQUIRED' | 'PENDING' | 'COMPLETED';
-};
-
 type BalanceSnapshotLineRecord = {
   fundingAccountId: string | null;
   balanceAmount: PrismaMoneyLike;
@@ -81,9 +96,8 @@ type CollectedTransactionRecord = {
   amount: PrismaMoneyLike;
   status: CollectedTransactionStatus;
   fundingAccountId: string;
-  fundingAccount: {
-    name: string;
-  };
+  counterpartyFundingAccountId: string | null;
+  fundingAccountDirection: 'INFLOW' | 'OUTFLOW' | null;
   category: {
     name: string;
   } | null;
@@ -96,8 +110,7 @@ type CollectedTransactionRecord = {
   } | null;
 };
 
-type JournalEntryRecord = {
-  id: string;
+type JournalEntryRecord = JournalLink & {
   periodId: string;
   entryNumber: string;
   entryDate: Date;
@@ -107,7 +120,6 @@ type JournalEntryRecord = {
     | 'OPENING_BALANCE'
     | 'CARRY_FORWARD'
     | 'MANUAL_ADJUSTMENT';
-  sourceCollectedTransactionId: string | null;
   status: 'POSTED' | 'REVERSED' | 'SUPERSEDED';
   memo: string | null;
   lines: Array<{
@@ -120,7 +132,7 @@ type JournalEntryRecord = {
   }>;
 };
 
-type PlanItemRecord = {
+type PlanItemRecord = PlanMatch & {
   plannedAmount: PrismaMoneyLike;
   status: 'DRAFT' | 'MATCHED' | 'CONFIRMED' | 'SKIPPED' | 'EXPIRED';
   fundingAccountId: string;
@@ -135,6 +147,7 @@ type AccountMetrics = {
   expenseWon: number;
   transferInWon: number;
   transferOutWon: number;
+  adjustmentWon: number;
   remainingPlannedIncomeWon: number;
   remainingPlannedExpenseWon: number;
   transactionCount: number;
@@ -143,13 +156,10 @@ type AccountMetrics = {
   lastActivityOn: Date | null;
 };
 
-type ClassifiedFundingFlow = {
-  flowKind: Extract<
-    LedgerTransactionFlowKind,
-    'INCOME' | 'EXPENSE' | 'TRANSFER' | 'ADJUSTMENT'
-  >;
-  amountWon: number;
-};
+type TransactionCounts = Pick<
+  AccountMetrics,
+  'transactionCount' | 'pendingTransactionCount' | 'postedTransactionCount'
+>;
 
 @Injectable()
 export class FundingAccountStatusService {
@@ -206,7 +216,7 @@ export class FundingAccountStatusService {
       return null;
     }
 
-    const accounts = liveFundingAccounts as LiveFundingAccountRecord[];
+    const accounts = liveFundingAccounts;
     const accountById = new Map(
       accounts.map((account) => [account.id, account])
     );
@@ -239,6 +249,7 @@ export class FundingAccountStatusService {
       this.readCollectedTransactions(workspace, targetPeriod.id),
       this.readJournalEntries(workspace, targetPeriod.id),
       this.prisma.planItem.findMany({
+        include: planMatchInclude,
         where: {
           tenantId: workspace.tenantId,
           ledgerId: workspace.ledgerId,
@@ -254,36 +265,30 @@ export class FundingAccountStatusService {
     );
     const metricsByAccountId = buildInitialMetricsByAccountId(
       accounts,
-      openingBalanceByAccountId
+      openingBalanceByAccountId,
+      targetPeriod.id
     );
-
-    if (basis === 'COLLECTED_TRANSACTIONS') {
-      for (const transaction of targetCollectedTransactions) {
-        applyCollectedTransactionMetrics(metricsByAccountId, transaction);
-      }
-    } else {
-      // 확정 전표 기준에서도 수집 거래 상태 카운터는 경고/미확정 안내에 필요하다.
-      // 금액 흐름은 POSTED 전표 라인에서만 계산해 운영용 추정치와 공식 수치를 섞지 않는다.
-      applyCollectedTransactionCounters(
-        metricsByAccountId,
-        targetCollectedTransactions
-      );
-      for (const journalEntry of targetJournalEntries) {
-        applyJournalEntryMetrics(
-          metricsByAccountId,
-          journalEntry,
-          subjectKindById
-        );
-      }
-    }
+    const counts = summarizeFundingActivity({
+      basis,
+      metricsByAccountId,
+      selectedFundingAccountId,
+      transactions: targetCollectedTransactions,
+      journalEntries: targetJournalEntries,
+      subjectKindById
+    });
 
     applyRemainingPlanMetrics(
       metricsByAccountId,
-      targetPlanItems,
+      targetPeriod.status === 'LOCKED'
+        ? []
+        : targetPlanItems.filter(
+            (item) => basis === 'POSTED_JOURNALS' || !hasPendingMatch(item)
+          ),
       ledgerTransactionTypeById
     );
     finalizeAccountClosingBalances({
       basis,
+      accountById,
       targetPeriod,
       metricsByAccountId,
       closingBalanceByAccountId
@@ -297,28 +302,40 @@ export class FundingAccountStatusService {
           (account) => account.id === selectedFundingAccountId
         )
       : accountItems;
-    const totals = buildTotals(scopedAccountItems);
-    const trend = await this.buildTrend({
-      tenantId: workspace.tenantId,
-      ledgerId: workspace.ledgerId,
-      periods: periods.slice(0, 4) as PeriodRecord[],
-      basis,
-      selectedFundingAccountId,
-      subjectKindById
-    });
+    const totals = buildTotals(
+      scopedAccountItems,
+      counts,
+      selectedFundingAccountId === null
+    );
+    const [trend, categorySources] = await Promise.all([
+      this.buildTrend({
+        tenantId: workspace.tenantId,
+        ledgerId: workspace.ledgerId,
+        periods: selectTrendPeriods(periods, targetPeriod),
+        accountById,
+        basis,
+        selectedFundingAccountId,
+        subjectKindById
+      }),
+      basis === 'POSTED_JOURNALS'
+        ? readJournalCategorySources(
+            this.prisma,
+            workspace,
+            targetJournalEntries,
+            targetCollectedTransactions
+          )
+        : undefined
+    ]);
     const transactions = buildTransactionRows({
       basis,
       selectedFundingAccountId,
       accountById,
       collectedTransactions: targetCollectedTransactions,
       journalEntries: targetJournalEntries,
+      categorySources,
       subjectKindById
     });
-    const categoryBreakdown = buildCategoryBreakdown({
-      basis,
-      selectedFundingAccountId,
-      transactions: targetCollectedTransactions
-    });
+    const categoryBreakdown = buildCategoryBreakdown(transactions);
 
     return {
       period: mapAccountingPeriodRecordToItem(targetPeriod),
@@ -360,11 +377,8 @@ export class FundingAccountStatusService {
         amount: true,
         status: true,
         fundingAccountId: true,
-        fundingAccount: {
-          select: {
-            name: true
-          }
-        },
+        counterpartyFundingAccountId: true,
+        fundingAccountDirection: true,
         category: {
           select: {
             name: true
@@ -394,7 +408,8 @@ export class FundingAccountStatusService {
       where: {
         tenantId: workspace.tenantId,
         ledgerId: workspace.ledgerId,
-        periodId
+        periodId,
+        status: { in: [...EFFECTIVE_JOURNAL_ENTRY_STATUSES] }
       },
       include: {
         lines: true
@@ -447,6 +462,7 @@ export class FundingAccountStatusService {
     tenantId: string;
     ledgerId: string;
     periods: PeriodRecord[];
+    accountById: Map<string, LiveFundingAccountRecord>;
     basis: FundingAccountOverviewBasis;
     selectedFundingAccountId: string | null;
     subjectKindById: Map<string, AccountSubjectKind | undefined>;
@@ -461,13 +477,14 @@ export class FundingAccountStatusService {
             period.id
           );
           for (const transaction of transactions) {
-            if (
-              input.selectedFundingAccountId &&
-              transaction.fundingAccountId !== input.selectedFundingAccountId
-            ) {
-              continue;
+            for (const flow of projectCollectedFundingFlows(transaction)) {
+              if (
+                !input.selectedFundingAccountId ||
+                flow.fundingAccountId === input.selectedFundingAccountId
+              ) {
+                applyClassifiedFlow(metrics, flow);
+              }
             }
-            applyCollectedTransactionFlow(metrics, transaction);
           }
         } else {
           const journalEntries = await this.readJournalEntries(
@@ -475,14 +492,17 @@ export class FundingAccountStatusService {
             period.id
           );
           for (const journalEntry of journalEntries) {
-            applyJournalEntryFlow(
-              metrics,
+            for (const flow of projectJournalFundingFlows(
               journalEntry,
-              input.subjectKindById,
-              {
-                selectedFundingAccountId: input.selectedFundingAccountId
+              input.subjectKindById
+            )) {
+              if (
+                !input.selectedFundingAccountId ||
+                flow.fundingAccountId === input.selectedFundingAccountId
+              ) {
+                applyClassifiedFlow(metrics, flow);
               }
-            );
+            }
           }
         }
 
@@ -495,7 +515,14 @@ export class FundingAccountStatusService {
               ? (closingBalanceByAccountId.get(
                   input.selectedFundingAccountId
                 ) ?? null)
-              : sumMoneyWon([...closingBalanceByAccountId.values()]);
+              : sumMoneyWon(
+                  [...closingBalanceByAccountId].map(([id, balance]) =>
+                    fundingBalanceChange(
+                      input.accountById.get(id)?.type ?? 'BANK',
+                      balance
+                    )
+                  )
+                );
         const netFlowWon = calculateNetFlow(metrics);
 
         return {
@@ -523,13 +550,17 @@ function normalizeBasis(value?: string): FundingAccountOverviewBasis {
 
 function buildInitialMetricsByAccountId(
   accounts: LiveFundingAccountRecord[],
-  openingBalanceByAccountId: Map<string, number>
+  openingBalanceByAccountId: Map<string, number>,
+  periodId: string
 ) {
   return new Map(
     accounts.map((account) => [
       account.id,
       createEmptyMetrics(
-        fromPrismaMoneyWon(openingBalanceByAccountId.get(account.id) ?? 0),
+        openingBalanceByAccountId.get(account.id) ??
+          (account.initialPeriodId === periodId
+            ? account.initialBalanceWon
+            : 0),
         account.balanceWon
       )
     ])
@@ -548,6 +579,7 @@ function createEmptyMetrics(
     expenseWon: 0,
     transferInWon: 0,
     transferOutWon: 0,
+    adjustmentWon: 0,
     remainingPlannedIncomeWon: 0,
     remainingPlannedExpenseWon: 0,
     transactionCount: 0,
@@ -577,239 +609,222 @@ function groupSnapshotLinesByAccountId(lines: BalanceSnapshotLineRecord[]) {
   return grouped;
 }
 
-function applyCollectedTransactionMetrics(
-  metricsByAccountId: Map<string, AccountMetrics>,
-  transaction: CollectedTransactionRecord
-) {
-  const metrics = metricsByAccountId.get(transaction.fundingAccountId);
-  if (!metrics) {
-    return;
-  }
+function summarizeFundingActivity(input: {
+  basis: FundingAccountOverviewBasis;
+  metricsByAccountId: Map<string, AccountMetrics>;
+  selectedFundingAccountId: string | null;
+  transactions: CollectedTransactionRecord[];
+  journalEntries: JournalEntryRecord[];
+  subjectKindById: Map<string, AccountSubjectKind | undefined>;
+}): TransactionCounts {
+  const totals = {
+    transactionCount: 0,
+    pendingTransactionCount: 0,
+    postedTransactionCount: 0
+  };
+  const collectedBasis = input.basis === 'COLLECTED_TRANSACTIONS';
 
-  applyCollectedTransactionFlow(metrics, transaction);
-  metrics.transactionCount += 1;
-  applyCollectedTransactionStatusCounters(metrics, transaction.status);
-  updateLastActivity(metrics, transaction.occurredOn);
-}
-
-function applyCollectedTransactionCounters(
-  metricsByAccountId: Map<string, AccountMetrics>,
-  transactions: CollectedTransactionRecord[]
-) {
-  for (const transaction of transactions) {
-    const metrics = metricsByAccountId.get(transaction.fundingAccountId);
-    if (!metrics) {
-      continue;
+  // 각 계좌에는 이체 내역을 표시하되, 전체 건수는 원거래 또는 전표 단위로 센다.
+  for (const transaction of input.transactions) {
+    let inScope = false;
+    for (const flow of projectCollectedFundingFlows(transaction)) {
+      const metrics = input.metricsByAccountId.get(flow.fundingAccountId);
+      if (!metrics) continue;
+      if (
+        !input.selectedFundingAccountId ||
+        flow.fundingAccountId === input.selectedFundingAccountId
+      )
+        inScope = true;
+      applyCollectedTransactionStatusCounters(metrics, transaction.status);
+      updateLastActivity(metrics, transaction.occurredOn);
+      if (collectedBasis) {
+        applyClassifiedFlow(metrics, flow);
+        metrics.transactionCount += 1;
+      }
     }
-
-    applyCollectedTransactionStatusCounters(metrics, transaction.status);
-    updateLastActivity(metrics, transaction.occurredOn);
+    if (inScope) {
+      applyCollectedTransactionStatusCounters(totals, transaction.status);
+      if (collectedBasis) totals.transactionCount += 1;
+    }
   }
-}
+  if (collectedBasis) return totals;
 
-function applyCollectedTransactionFlow(
-  metrics: AccountMetrics,
-  transaction: CollectedTransactionRecord
-) {
-  const amountWon = fromPrismaMoneyWon(transaction.amount);
-
-  switch (transaction.ledgerTransactionType.flowKind) {
-    case 'INCOME':
-      metrics.incomeWon = addMoneyWon(metrics.incomeWon, amountWon);
-      break;
-    case 'EXPENSE':
-      metrics.expenseWon = addMoneyWon(metrics.expenseWon, amountWon);
-      break;
-    case 'TRANSFER':
-      metrics.transferOutWon = addMoneyWon(metrics.transferOutWon, amountWon);
-      break;
-    default:
-      metrics.transferOutWon = addMoneyWon(metrics.transferOutWon, amountWon);
-      break;
+  for (const entry of input.journalEntries) {
+    const affected = new Set<string>();
+    for (const flow of projectJournalFundingFlows(
+      entry,
+      input.subjectKindById
+    )) {
+      const metrics = input.metricsByAccountId.get(flow.fundingAccountId);
+      if (!metrics) continue;
+      applyClassifiedFlow(metrics, flow);
+      updateLastActivity(metrics, entry.entryDate);
+      if (!affected.has(flow.fundingAccountId)) {
+        metrics.transactionCount += 1;
+        affected.add(flow.fundingAccountId);
+      }
+    }
+    if (
+      input.selectedFundingAccountId
+        ? affected.has(input.selectedFundingAccountId)
+        : affected.size > 0
+    ) {
+      totals.transactionCount += 1;
+    }
   }
+  return totals;
 }
 
 function applyCollectedTransactionStatusCounters(
-  metrics: AccountMetrics,
+  metrics: TransactionCounts,
   status: CollectedTransactionStatus
 ) {
-  if (isPostedLikeCollectedTransactionStatus(status)) {
-    metrics.postedTransactionCount += 1;
-    return;
-  }
-
-  metrics.pendingTransactionCount += 1;
-}
-
-function isPostedLikeCollectedTransactionStatus(
-  status: CollectedTransactionStatus
-) {
-  return (
+  if (
     status === CollectedTransactionStatus.POSTED ||
     status === CollectedTransactionStatus.CORRECTED ||
     status === CollectedTransactionStatus.LOCKED
-  );
+  ) {
+    metrics.postedTransactionCount += 1;
+  } else {
+    metrics.pendingTransactionCount += 1;
+  }
 }
 
-function applyJournalEntryMetrics(
-  metricsByAccountId: Map<string, AccountMetrics>,
-  journalEntry: JournalEntryRecord,
+type ClassifiedFlow = FundingFlow & { isPrincipal?: boolean };
+
+type JournalFundingFlow = ClassifiedFlow & {
+  line: JournalEntryRecord['lines'][number];
+};
+
+function projectJournalFundingFlows(
+  entry: JournalEntryRecord,
   subjectKindById: Map<string, AccountSubjectKind | undefined>
-) {
+): JournalFundingFlow[] {
   if (
-    journalEntry.status !== 'POSTED' ||
-    isSnapshotJournalEntry(journalEntry)
+    !isEffectiveJournalEntryStatus(entry.status) ||
+    entry.sourceKind === 'OPENING_BALANCE' ||
+    entry.sourceKind === 'CARRY_FORWARD'
   ) {
-    return;
+    return [];
   }
 
-  for (const line of journalEntry.lines) {
-    if (!line.fundingAccountId) {
-      continue;
-    }
-
-    const metrics = metricsByAccountId.get(line.fundingAccountId);
-    if (!metrics) {
-      continue;
-    }
-
-    const flow = classifyJournalFundingLine(
-      line,
-      subjectKindById.get(line.accountSubjectId)
-    );
-    if (!flow) {
-      continue;
-    }
-
-    applyClassifiedFlow(metrics, flow);
-    metrics.transactionCount += 1;
-    updateLastActivity(metrics, journalEntry.entryDate);
-  }
-}
-
-function applyJournalEntryFlow(
-  metrics: AccountMetrics,
-  journalEntry: JournalEntryRecord,
-  subjectKindById: Map<string, AccountSubjectKind | undefined>,
-  input?: {
-    selectedFundingAccountId?: string | null;
-  }
-) {
+  // 상환 전표의 자금 라인은 원금과 이자·수수료를 합친 한 줄이다.
+  // 상대 라인별로 투영하면 순서와 무관하게 역분개도 같은 항목에서 차감된다.
+  const counterparts = entry.lines.filter((line) => !line.fundingAccountId);
+  const fundingLines = entry.lines.filter((line) => line.fundingAccountId);
+  const singleAccountId =
+    fundingLines.length === 1 ? fundingLines[0]?.fundingAccountId : null;
   if (
-    journalEntry.status !== 'POSTED' ||
-    isSnapshotJournalEntry(journalEntry)
+    singleAccountId &&
+    counterparts.some(
+      (line) => subjectKindById.get(line.accountSubjectId) === 'LIABILITY'
+    )
   ) {
-    return;
-  }
-
-  for (const line of journalEntry.lines) {
-    if (!line.fundingAccountId) {
-      continue;
-    }
-
-    if (
-      input?.selectedFundingAccountId &&
-      line.fundingAccountId !== input.selectedFundingAccountId
-    ) {
-      continue;
-    }
-
-    const flow = classifyJournalFundingLine(
-      line,
-      subjectKindById.get(line.accountSubjectId)
+    return projectRepaymentFlows(
+      singleAccountId,
+      counterparts,
+      subjectKindById
     );
-    if (flow) {
-      applyClassifiedFlow(metrics, flow);
+  }
+
+  // 계좌끼리 이체하거나 카드대금을 결제하면 차변 쪽이 받는 계좌다.
+  // 여러 자금수단으로 나누어 결제한 비용을 내부 이체로 분류하지 않는다.
+  const internalTransfer =
+    counterparts.length === 0 &&
+    new Set(entry.lines.map((line) => line.fundingAccountId)).size > 1;
+  const counterpart = counterparts[0];
+  const counterpartKind =
+    counterpart && subjectKindById.get(counterpart.accountSubjectId);
+  const flows: JournalFundingFlow[] = [];
+
+  for (const line of fundingLines) {
+    const { fundingAccountId } = line;
+    const subject = subjectKindById.get(line.accountSubjectId);
+    if (!fundingAccountId || !subject) continue;
+
+    const debit = fromPrismaMoneyWon(line.debitAmount);
+    const credit = fromPrismaMoneyWon(line.creditAmount);
+    if (debit === credit) continue;
+
+    const direction = debit > credit ? 'INFLOW' : 'OUTFLOW';
+    const amountWon =
+      debit > credit
+        ? subtractMoneyWon(debit, credit)
+        : subtractMoneyWon(credit, debit);
+    let flowKind: LedgerTransactionFlowKind;
+    if (internalTransfer) {
+      flowKind = 'TRANSFER';
+    } else if (counterpartKind === 'INCOME' || counterpartKind === 'EXPENSE') {
+      // 역분개는 원래 손익 항목에서 차감한다.
+      flowKind = counterpartKind;
+    } else if (subject === 'ASSET') {
+      flowKind = direction === 'INFLOW' ? 'INCOME' : 'EXPENSE';
+    } else if (subject === 'LIABILITY' && direction === 'OUTFLOW') {
+      flowKind = 'EXPENSE';
+    } else {
+      flowKind = direction === 'INFLOW' ? 'TRANSFER' : 'ADJUSTMENT';
     }
+    flows.push({ line, fundingAccountId, flowKind, direction, amountWon });
   }
+  return flows;
 }
 
-function isSnapshotJournalEntry(journalEntry: JournalEntryRecord) {
-  return (
-    journalEntry.sourceKind === 'OPENING_BALANCE' ||
-    journalEntry.sourceKind === 'CARRY_FORWARD'
-  );
+function projectRepaymentFlows(
+  fundingAccountId: string,
+  counterparts: JournalEntryRecord['lines'],
+  subjectKindById: Map<string, AccountSubjectKind | undefined>
+): JournalFundingFlow[] {
+  const flows: JournalFundingFlow[] = [];
+  for (const line of counterparts) {
+    const kind = subjectKindById.get(line.accountSubjectId);
+    const net = subtractMoneyWon(
+      fromPrismaMoneyWon(line.creditAmount),
+      fromPrismaMoneyWon(line.debitAmount)
+    );
+    if (net === 0) continue;
+    flows.push({
+      line,
+      fundingAccountId,
+      flowKind: kind === 'EXPENSE' || kind === 'INCOME' ? kind : 'ADJUSTMENT',
+      isPrincipal: kind === 'LIABILITY',
+      direction: net > 0 ? 'INFLOW' : 'OUTFLOW',
+      amountWon: Math.abs(net)
+    });
+  }
+  return flows;
 }
 
-function classifyJournalFundingLine(
-  line: {
-    debitAmount: PrismaMoneyLike;
-    creditAmount: PrismaMoneyLike;
-  },
-  subjectKind: AccountSubjectKind | undefined
-): ClassifiedFundingFlow | null {
-  if (!subjectKind) {
-    return null;
-  }
-
-  const debitAmount = fromPrismaMoneyWon(line.debitAmount);
-  const creditAmount = fromPrismaMoneyWon(line.creditAmount);
-
-  if (debitAmount === creditAmount) {
-    return null;
-  }
-
-  // 자금수단이 붙은 전표 라인의 차/대 방향을 화면의 현금흐름 의미로 번역한다.
-  // 자산 증가는 유입, 자산 감소는 유출이며 부채/기타 계정은 상환·대체 흐름으로 분리한다.
-  if (subjectKind === 'ASSET') {
-    return debitAmount > creditAmount
-      ? {
-          flowKind: 'INCOME',
-          amountWon: subtractMoneyWon(debitAmount, creditAmount)
-        }
-      : {
-          flowKind: 'EXPENSE',
-          amountWon: subtractMoneyWon(creditAmount, debitAmount)
-        };
-  }
-
-  if (subjectKind === 'LIABILITY') {
-    return creditAmount > debitAmount
-      ? {
-          flowKind: 'EXPENSE',
-          amountWon: subtractMoneyWon(creditAmount, debitAmount)
-        }
-      : {
-          flowKind: 'TRANSFER',
-          amountWon: subtractMoneyWon(debitAmount, creditAmount)
-        };
-  }
-
-  return debitAmount > creditAmount
-    ? {
-        flowKind: 'TRANSFER',
-        amountWon: subtractMoneyWon(debitAmount, creditAmount)
-      }
-    : {
-        flowKind: 'ADJUSTMENT',
-        amountWon: subtractMoneyWon(creditAmount, debitAmount)
-      };
+function classifiedAmountWon(flow: FundingFlow) {
+  const reversal =
+    (flow.flowKind === 'INCOME' && flow.direction === 'OUTFLOW') ||
+    (flow.flowKind === 'EXPENSE' && flow.direction === 'INFLOW');
+  return reversal ? subtractMoneyWon(0, flow.amountWon) : flow.amountWon;
 }
 
-function applyClassifiedFlow(
-  metrics: AccountMetrics,
-  flow: ClassifiedFundingFlow
-) {
-  switch (flow.flowKind) {
-    case 'INCOME':
-      metrics.incomeWon = addMoneyWon(metrics.incomeWon, flow.amountWon);
-      break;
-    case 'EXPENSE':
-      metrics.expenseWon = addMoneyWon(metrics.expenseWon, flow.amountWon);
-      break;
-    case 'TRANSFER':
-      metrics.transferInWon = addMoneyWon(
-        metrics.transferInWon,
-        flow.amountWon
-      );
-      break;
-    case 'ADJUSTMENT':
-    default:
-      metrics.transferOutWon = addMoneyWon(
-        metrics.transferOutWon,
-        flow.amountWon
-      );
-      break;
+function applyClassifiedFlow(metrics: AccountMetrics, flow: ClassifiedFlow) {
+  if (!flow.direction) return;
+  if (flow.isPrincipal) {
+    metrics.adjustmentWon =
+      flow.direction === 'INFLOW'
+        ? addMoneyWon(metrics.adjustmentWon, flow.amountWon)
+        : subtractMoneyWon(metrics.adjustmentWon, flow.amountWon);
+  } else if (flow.flowKind === 'INCOME') {
+    metrics.incomeWon = addMoneyWon(
+      metrics.incomeWon,
+      classifiedAmountWon(flow)
+    );
+  } else if (flow.flowKind === 'EXPENSE') {
+    metrics.expenseWon = addMoneyWon(
+      metrics.expenseWon,
+      classifiedAmountWon(flow)
+    );
+  } else if (flow.direction === 'INFLOW') {
+    metrics.transferInWon = addMoneyWon(metrics.transferInWon, flow.amountWon);
+  } else {
+    metrics.transferOutWon = addMoneyWon(
+      metrics.transferOutWon,
+      flow.amountWon
+    );
   }
 }
 
@@ -858,6 +873,7 @@ function applyRemainingPlanMetrics(
 }
 
 function finalizeAccountClosingBalances(input: {
+  accountById: Map<string, LiveFundingAccountRecord>;
   basis: FundingAccountOverviewBasis;
   targetPeriod: PeriodRecord;
   metricsByAccountId: Map<string, AccountMetrics>;
@@ -866,7 +882,10 @@ function finalizeAccountClosingBalances(input: {
   for (const [accountId, metrics] of input.metricsByAccountId) {
     const calculatedClosingBalanceWon = addMoneyWon(
       metrics.openingBalanceWon,
-      calculateNetFlow(metrics)
+      fundingBalanceChange(
+        input.accountById.get(accountId)!.type,
+        calculateNetFlow(metrics)
+      )
     );
 
     // 잠금된 기간의 확정 전표 기준에서는 마감 스냅샷이 공식 잔액이다.
@@ -880,25 +899,27 @@ function finalizeAccountClosingBalances(input: {
   }
 }
 
-function calculateNetFlow(
-  metrics: Pick<
-    AccountMetrics,
-    'incomeWon' | 'expenseWon' | 'transferInWon' | 'transferOutWon'
-  >
-) {
-  return subtractMoneyWon(
-    addMoneyWon(metrics.incomeWon, metrics.transferInWon),
-    addMoneyWon(metrics.expenseWon, metrics.transferOutWon)
-  );
+function calculateNetFlow(metrics: AccountMetrics) {
+  return sumMoneyWon([
+    subtractMoneyWon(metrics.incomeWon, metrics.expenseWon),
+    subtractMoneyWon(metrics.transferInWon, metrics.transferOutWon),
+    metrics.adjustmentWon
+  ]);
 }
 
-function calculateExpectedClosingBalance(metrics: AccountMetrics) {
-  return subtractMoneyWon(
-    addMoneyWon(
-      metrics.basisClosingBalanceWon,
-      metrics.remainingPlannedIncomeWon
-    ),
-    metrics.remainingPlannedExpenseWon
+function calculateExpectedClosingBalance(
+  metrics: AccountMetrics,
+  type: LiveFundingAccountRecord['type']
+) {
+  return addMoneyWon(
+    metrics.basisClosingBalanceWon,
+    fundingBalanceChange(
+      type,
+      subtractMoneyWon(
+        metrics.remainingPlannedIncomeWon,
+        metrics.remainingPlannedExpenseWon
+      )
+    )
   );
 }
 
@@ -924,7 +945,10 @@ function buildAccountItem(
     netFlowWon,
     remainingPlannedIncomeWon: metrics.remainingPlannedIncomeWon,
     remainingPlannedExpenseWon: metrics.remainingPlannedExpenseWon,
-    expectedClosingBalanceWon: calculateExpectedClosingBalance(metrics),
+    expectedClosingBalanceWon: calculateExpectedClosingBalance(
+      metrics,
+      account.type
+    ),
     transactionCount: metrics.transactionCount,
     pendingTransactionCount: metrics.pendingTransactionCount,
     postedTransactionCount: metrics.postedTransactionCount,
@@ -933,21 +957,32 @@ function buildAccountItem(
 }
 
 function buildTotals(
-  scopedAccounts: FundingAccountOverviewAccountItem[]
+  scopedAccounts: FundingAccountOverviewAccountItem[],
+  counts: TransactionCounts,
+  allAccounts: boolean
 ): FundingAccountOverviewTotals {
+  // 전체 자금은 카드 미지급금을 차감한다. 단독 카드 조회는 미지급금의 양수 표시를 유지한다.
+  const balance = (
+    account: FundingAccountOverviewAccountItem,
+    value: number
+  ) => (allAccounts ? fundingBalanceChange(account.type, value) : value);
   return {
     fundingAccountCount: scopedAccounts.length,
     activeFundingAccountCount: scopedAccounts.filter(
       (account) => account.status === 'ACTIVE'
     ).length,
     openingBalanceWon: sumMoneyWon(
-      scopedAccounts.map((account) => account.openingBalanceWon)
+      scopedAccounts.map((account) =>
+        balance(account, account.openingBalanceWon)
+      )
     ),
     liveBalanceWon: sumMoneyWon(
-      scopedAccounts.map((account) => account.liveBalanceWon)
+      scopedAccounts.map((account) => balance(account, account.liveBalanceWon))
     ),
     basisClosingBalanceWon: sumMoneyWon(
-      scopedAccounts.map((account) => account.basisClosingBalanceWon)
+      scopedAccounts.map((account) =>
+        balance(account, account.basisClosingBalanceWon)
+      )
     ),
     incomeWon: sumMoneyWon(scopedAccounts.map((account) => account.incomeWon)),
     expenseWon: sumMoneyWon(
@@ -969,20 +1004,11 @@ function buildTotals(
       scopedAccounts.map((account) => account.remainingPlannedExpenseWon)
     ),
     expectedClosingBalanceWon: sumMoneyWon(
-      scopedAccounts.map((account) => account.expectedClosingBalanceWon)
+      scopedAccounts.map((account) =>
+        balance(account, account.expectedClosingBalanceWon)
+      )
     ),
-    transactionCount: scopedAccounts.reduce(
-      (count, account) => count + account.transactionCount,
-      0
-    ),
-    pendingTransactionCount: scopedAccounts.reduce(
-      (count, account) => count + account.pendingTransactionCount,
-      0
-    ),
-    postedTransactionCount: scopedAccounts.reduce(
-      (count, account) => count + account.postedTransactionCount,
-      0
-    )
+    ...counts
   };
 }
 
@@ -992,29 +1018,42 @@ function buildTransactionRows(input: {
   accountById: Map<string, LiveFundingAccountRecord>;
   collectedTransactions: CollectedTransactionRecord[];
   journalEntries: JournalEntryRecord[];
+  categorySources: ReadonlyMap<string, CategorySource | undefined> | undefined;
   subjectKindById: Map<string, AccountSubjectKind | undefined>;
 }): FundingAccountOverviewTransactionItem[] {
+  const rows: FundingAccountOverviewTransactionItem[] = [];
   if (input.basis === 'COLLECTED_TRANSACTIONS') {
-    return input.collectedTransactions
-      .filter(
-        (transaction) =>
-          !input.selectedFundingAccountId ||
-          transaction.fundingAccountId === input.selectedFundingAccountId
-      )
-      .map((transaction) => ({
-        id: transaction.id,
-        businessDate: transaction.occurredOn.toISOString().slice(0, 10),
-        title: transaction.title,
-        fundingAccountId: transaction.fundingAccountId,
-        fundingAccountName: transaction.fundingAccount.name,
-        flowKind: transaction.ledgerTransactionType.flowKind,
-        amountWon: fromPrismaMoneyWon(transaction.amount),
-        categoryName: transaction.category?.name ?? null,
-        status: transaction.status,
-        sourceKind: 'COLLECTED_TRANSACTION',
-        journalEntryId: transaction.postedJournalEntry?.id ?? null,
-        journalEntryNumber: transaction.postedJournalEntry?.entryNumber ?? null
-      }));
+    for (const transaction of input.collectedTransactions) {
+      for (const flow of projectCollectedFundingFlows(transaction)) {
+        const { fundingAccountId } = flow;
+        const account = input.accountById.get(fundingAccountId);
+        if (
+          !account ||
+          (input.selectedFundingAccountId &&
+            fundingAccountId !== input.selectedFundingAccountId)
+        )
+          continue;
+        rows.push({
+          id:
+            fundingAccountId === transaction.fundingAccountId
+              ? transaction.id
+              : `${transaction.id}:${fundingAccountId}`,
+          businessDate: transaction.occurredOn.toISOString().slice(0, 10),
+          title: transaction.title,
+          fundingAccountId,
+          fundingAccountName: account.name,
+          flowKind: flow.flowKind,
+          amountWon: flow.amountWon,
+          categoryName: transaction.category?.name ?? null,
+          status: transaction.status,
+          sourceKind: 'COLLECTED_TRANSACTION',
+          journalEntryId: transaction.postedJournalEntry?.id ?? null,
+          journalEntryNumber:
+            transaction.postedJournalEntry?.entryNumber ?? null
+        });
+      }
+    }
+    return rows;
   }
 
   const collectedById = new Map(
@@ -1023,55 +1062,46 @@ function buildTransactionRows(input: {
       transaction
     ])
   );
-  const rows: FundingAccountOverviewTransactionItem[] = [];
 
   for (const journalEntry of input.journalEntries) {
-    if (
-      journalEntry.status !== 'POSTED' ||
-      isSnapshotJournalEntry(journalEntry)
-    ) {
-      continue;
-    }
-
     const sourceTransaction = journalEntry.sourceCollectedTransactionId
       ? (collectedById.get(journalEntry.sourceCollectedTransactionId) ?? null)
       : null;
+    const categorySource = input.categorySources?.get(journalEntry.id);
 
-    for (const line of journalEntry.lines) {
-      if (!line.fundingAccountId) {
-        continue;
-      }
-
+    for (const flow of projectJournalFundingFlows(
+      journalEntry,
+      input.subjectKindById
+    )) {
+      const { line, fundingAccountId } = flow;
+      const account = input.accountById.get(fundingAccountId);
       if (
-        input.selectedFundingAccountId &&
-        line.fundingAccountId !== input.selectedFundingAccountId
-      ) {
+        !account ||
+        (input.selectedFundingAccountId &&
+          fundingAccountId !== input.selectedFundingAccountId)
+      )
         continue;
-      }
-
-      const flow = classifyJournalFundingLine(
-        line,
-        input.subjectKindById.get(line.accountSubjectId)
-      );
-      const account = input.accountById.get(line.fundingAccountId);
-
-      if (!flow || !account) {
-        continue;
-      }
 
       rows.push({
         id: `${journalEntry.id}:${line.id}`,
         businessDate: journalEntry.entryDate.toISOString().slice(0, 10),
         title:
+          (!line.fundingAccountId ? line.description : null) ??
           sourceTransaction?.title ??
           line.description ??
           journalEntry.memo ??
           journalEntry.entryNumber,
-        fundingAccountId: line.fundingAccountId,
+        fundingAccountId,
         fundingAccountName: account.name,
         flowKind: flow.flowKind,
-        amountWon: flow.amountWon,
-        categoryName: sourceTransaction?.category?.name ?? null,
+        amountWon:
+          flow.isPrincipal && journalEntry.reversesJournalEntryId
+            ? subtractMoneyWon(0, flow.amountWon)
+            : classifiedAmountWon(flow),
+        categoryName:
+          categorySource?.ledgerTransactionType.flowKind === flow.flowKind
+            ? (categorySource.category?.name ?? null)
+            : null,
         status: journalEntry.status,
         sourceKind: journalEntry.sourceKind,
         journalEntryId: journalEntry.id,
@@ -1087,61 +1117,41 @@ function buildTransactionRows(input: {
   );
 }
 
-function buildCategoryBreakdown(input: {
-  basis: FundingAccountOverviewBasis;
-  selectedFundingAccountId: string | null;
-  transactions: CollectedTransactionRecord[];
-}): FundingAccountOverviewCategoryItem[] {
+function buildCategoryBreakdown(
+  transactions: FundingAccountOverviewTransactionItem[]
+): FundingAccountOverviewCategoryItem[] {
+  // 이미 선택 계좌와 집계 기준이 적용된 목록을 사용한다. 분할 결제는 전표 하나로 센다.
   const grouped = new Map<string, FundingAccountOverviewCategoryItem>();
+  const counted = new Set<string>();
+  for (const transaction of transactions) {
+    const { flowKind, amountWon } = transaction;
+    if (flowKind !== 'INCOME' && flowKind !== 'EXPENSE') continue;
 
-  // 카테고리는 수집 거래가 소유하고 전표 라인에는 직접 저장하지 않는다.
-  // 확정 전표 기준에서는 전표로 연결된 수집 거래만 남겨 공식 기준과 범위를 맞춘다.
-  for (const transaction of input.transactions) {
-    if (
-      input.selectedFundingAccountId &&
-      transaction.fundingAccountId !== input.selectedFundingAccountId
-    ) {
-      continue;
-    }
-
-    if (
-      input.basis === 'POSTED_JOURNALS' &&
-      !transaction.postedJournalEntry?.id
-    ) {
-      continue;
-    }
-
-    const flowKind = transaction.ledgerTransactionType.flowKind;
-    if (flowKind !== 'INCOME' && flowKind !== 'EXPENSE') {
-      continue;
-    }
-
-    const categoryName = transaction.category?.name ?? '미분류';
+    const categoryName = transaction.categoryName ?? '미분류';
     const key = `${flowKind}:${categoryName}`;
-    const existing =
-      grouped.get(key) ??
-      ({
-        categoryName,
-        flowKind,
-        amountWon: 0,
-        transactionCount: 0
-      } satisfies FundingAccountOverviewCategoryItem);
-
-    existing.amountWon = addMoneyWon(
-      existing.amountWon,
-      fromPrismaMoneyWon(transaction.amount)
-    );
-    existing.transactionCount += 1;
-    grouped.set(key, existing);
+    const item = grouped.get(key) ?? {
+      categoryName,
+      flowKind,
+      amountWon: 0,
+      transactionCount: 0
+    };
+    item.amountWon = addMoneyWon(item.amountWon, amountWon);
+    const transactionKey = `${key}:${transaction.journalEntryId ?? transaction.id}`;
+    if (!counted.has(transactionKey)) {
+      item.transactionCount += 1;
+      counted.add(transactionKey);
+    }
+    grouped.set(key, item);
   }
 
   return [...grouped.values()]
+    .filter((item) => item.amountWon !== 0)
     .sort((left, right) => {
-      if (left.amountWon === right.amountWon) {
-        return left.categoryName.localeCompare(right.categoryName);
-      }
-
-      return right.amountWon > left.amountWon ? 1 : -1;
+      const difference = subtractMoneyWon(
+        Math.abs(right.amountWon),
+        Math.abs(left.amountWon)
+      );
+      return difference || left.categoryName.localeCompare(right.categoryName);
     })
     .slice(0, 8);
 }
@@ -1162,7 +1172,7 @@ function buildWarnings(input: {
     input.period.status !== AccountingPeriodStatus.LOCKED
   ) {
     warnings.push(
-      `${monthLabel}은(는) 아직 잠금 전 기간이라 확정 전표 기준 수치는 현재까지 POSTED 처리된 전표만 반영합니다.`
+      `${monthLabel}은(는) 아직 잠금 전 기간이라 확정 전표 기준 수치는 현재까지의 유효 전표와 역분개를 반영합니다.`
     );
   }
 
@@ -1174,7 +1184,7 @@ function buildWarnings(input: {
 
   if (!input.hasOpeningBalanceSnapshot) {
     warnings.push(
-      '선택한 기간의 오프닝 잔액 스냅샷이 없어 시작 잔액은 0원 기준으로 표시됩니다.'
+      '선택한 기간에 오프닝 잔액 스냅샷이 없어 해당 기간에 등록한 기초금액을 사용합니다.'
     );
   }
 

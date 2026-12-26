@@ -124,31 +124,74 @@ function buildLiabilityRepaymentJournalLines(input: {
     repayment.interestAmount,
     repayment.feeAmount
   );
+  if (
+    addMoneyWon(repayment.principalAmount, expenseAmount) !==
+      repayment.totalAmount ||
+    [
+      repayment.principalAmount,
+      repayment.interestAmount,
+      repayment.feeAmount
+    ].some((value) => value < 0)
+  ) {
+    throw validationError(
+      '원금·이자·수수료와 상환 예정 총액이 일치하지 않습니다.'
+    );
+  }
+  const { ledgerId, fundingAccount } = input.collectedTransaction;
+  const liability = repayment.liabilityAccountSubject;
+  if (
+    liability &&
+    (!liability.isActive ||
+      liability.ledgerId !== ledgerId ||
+      liability.subjectKind !== 'LIABILITY')
+  ) {
+    throw validationError(
+      '부채 상환 계정은 현재 장부의 활성 부채 계정이어야 합니다.'
+    );
+  }
   const lines: ConfirmJournalLineDraft[] = [];
 
-  // 원금, 이자/수수료, 출금 자금수단을 각각 별도 라인으로 쌓는다.
+  // 약정의 이자/수수료 매핑을 각각 적용한다.
   // 금액이 0인 구성요소는 라인을 만들지 않아 전표를 불필요하게 복잡하게 하지 않는다.
   if (repayment.principalAmount > 0) {
+    if (!liability) {
+      throw validationError('원금 상환에 사용할 부채 계정을 지정해 주세요.');
+    }
     lines.push({
       lineNumber: lines.length + 1,
-      accountSubjectId:
-        repayment.liabilityAccountSubjectId ??
-        input.accountSubjectIds.liabilitySubjectId,
+      accountSubjectId: liability.id,
       debitAmount: repayment.principalAmount,
       creditAmount: 0,
       description: `${input.collectedTransaction.title} 원금 상환`
     });
   }
 
-  if (expenseAmount > 0) {
+  for (const [label, amount, category] of [
+    ['이자', repayment.interestAmount, repayment.interestExpenseCategory],
+    ['수수료', repayment.feeAmount, repayment.feeExpenseCategory]
+  ] as const) {
+    if (amount === 0) continue;
+    const subject = category?.defaultAccountSubject;
+    if (
+      category &&
+      (category.ledgerId !== ledgerId ||
+        !category.isActive ||
+        category.kind !== 'EXPENSE' ||
+        (subject &&
+          (!subject.isActive ||
+            subject.ledgerId !== ledgerId ||
+            subject.subjectKind !== 'EXPENSE')))
+    ) {
+      throw validationError(
+        label + '의 지출 분류 또는 연결 계정이 올바르지 않습니다.'
+      );
+    }
     lines.push({
       lineNumber: lines.length + 1,
-      accountSubjectId:
-        resolveCategoryAccountSubjectId(input.collectedTransaction) ??
-        input.accountSubjectIds.expenseSubjectId,
-      debitAmount: expenseAmount,
+      accountSubjectId: subject?.id ?? input.accountSubjectIds.expenseSubjectId,
+      debitAmount: amount,
       creditAmount: 0,
-      description: `${input.collectedTransaction.title} 이자/수수료`
+      description: input.collectedTransaction.title + ' ' + label
     });
   }
 
@@ -158,7 +201,10 @@ function buildLiabilityRepaymentJournalLines(input: {
       resolveLinkedFundingAccountSubjectId(
         input.collectedTransaction,
         input.collectedTransaction.fundingAccount
-      ) ?? input.accountSubjectIds.assetSubjectId,
+      ) ??
+      (fundingAccount.type === 'CARD'
+        ? input.accountSubjectIds.liabilitySubjectId
+        : input.accountSubjectIds.assetSubjectId),
     fundingAccountId: input.collectedTransaction.fundingAccount.id,
     debitAmount: 0,
     creditAmount: input.collectedTransaction.amount,

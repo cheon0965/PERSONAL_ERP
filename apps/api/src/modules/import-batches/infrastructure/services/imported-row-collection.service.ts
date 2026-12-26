@@ -14,7 +14,10 @@ import { AccountingPeriodStatus, Prisma } from '@prisma/client';
 import { requireCurrentWorkspace } from '../../../../common/auth/required-workspace.util';
 import { assertWorkspaceActionAllowed } from '../../../../common/auth/workspace-action.policy';
 import { PrismaService } from '../../../../common/prisma/prisma.service';
-import { readCollectingAccountingPeriodStatuses } from '../../../accounting-periods/public';
+import {
+  lockCollectingPeriod,
+  readCollectingAccountingPeriodStatuses
+} from '../../../accounting-periods/public';
 import {
   ImportedRowCollectionPort,
   type ImportedRowCollectionWorkspaceScope,
@@ -190,6 +193,10 @@ export class ImportedRowCollectionService {
         occurredOnIso: input.occurredOnIso,
         fundingAccountId: input.fundingAccountId
       });
+    await lockCollectingPeriod(input.tx, {
+      ...input.workspace,
+      periodId: targetPeriod.id
+    });
     // 미리보기와 실제 등록이 같은 판정 규칙을 쓰도록 평가 결과를 트랜잭션 안에서 다시 계산한다.
     // 이렇게 해야 카테고리 보완, 계획 매칭, 중복 후보 판단이 저장 직전 상태를 기준으로 맞춰진다.
     const assessment = await this.evaluateRowCollection({

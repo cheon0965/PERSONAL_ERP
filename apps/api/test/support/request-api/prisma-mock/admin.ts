@@ -258,6 +258,7 @@ export function createAdminPrismaMock(
 }
 
 type WorkspaceAuditEventWhere = {
+  ledgerId?: string;
   id?: string;
   tenantId?: string;
   eventCategory?: string;
@@ -340,6 +341,7 @@ function matchesWorkspaceAuditEventWhere(
   return (
     matchesId &&
     matchesTenant &&
+    (!where?.ledgerId || where.ledgerId === candidate.ledgerId) &&
     matchesCategory &&
     matchesEventName &&
     matchesAction &&

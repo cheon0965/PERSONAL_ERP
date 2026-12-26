@@ -8,7 +8,7 @@ Docker Compose 운영 배포는 저장소 밖 `.deploy/compose.env`를 사용하
 
 ## 1. 현재 기준 경로
 
-현재 프로젝트는 루트의 [`.secret-dir.local`](./.secret-dir.local) 파일을 통해 외부 SECRET 폴더를 지정합니다.
+처음 설정할 때 [경로 설정 예시](./env-examples/secret-dir.local.example)를 저장소 루트의 `.secret-dir.local`로 복사하고 외부 SECRET 폴더를 지정합니다.
 
 현재 값:
 
@@ -54,7 +54,7 @@ C:\secrets\personal-erp\web.env
 
 ### 1순위. SECRET 폴더 위치 확인
 
-가장 먼저 확인할 파일은 루트의 [`.secret-dir.local`](./.secret-dir.local) 입니다.
+루트의 `.secret-dir.local`을 먼저 확인합니다. 파일이 없으면 [경로 설정 예시](./env-examples/secret-dir.local.example)를 복사합니다.
 
 현재 기준:
 
@@ -73,7 +73,7 @@ C:\secrets\personal-erp\web.env
 
 운영 전에 가장 많이 꼬이는 값이 이 두 개입니다.
 
-- `web.env`의 `NEXT_PUBLIC_API_BASE_URL`
+- `web.env`의 `NEXT_PUBLIC_API_BASE_URL`은 빌드할 때 필수입니다. HTTP 또는 HTTPS 절대 주소를 설정하세요. `NEXT_PUBLIC_ENABLE_DEMO_FALLBACK`이 잘못된 불리언 값이어도 빌드가 중단됩니다.
 - `api.env`의 `APP_ORIGIN`
 - `api.env`의 `CORS_ALLOWED_ORIGINS`
 - `api.env`의 `SWAGGER_ENABLED`
@@ -212,7 +212,7 @@ PASSWORD_RESET_TTL=30m
 
 ### 5순위. 데모 계정과 초기 관리자 계정 설정
 
-seed는 기존 데모 계정을 계속 만들고, `INITIAL_ADMIN_*` 값이 모두 있을 때만 별도의 첫 로그인용 `전역 관리자` 계정을 추가로 만듭니다. 이 계정은 일반 사업장 `OWNER`와 별도로 `isSystemAdmin=true`가 저장되며, 관리자 화면에서 모든 사업장과 사용자를 조회하고 멤버 역할/상태를 관리할 수 있습니다.
+`npm run db:seed`는 데모 계정과 샘플 데이터를 생성하거나 갱신합니다. `INITIAL_ADMIN_EMAIL`과 `INITIAL_ADMIN_PASSWORD`를 함께 지정하면 해당 계정에 전역 관리자 권한(`isSystemAdmin=true`)을 부여합니다. `INITIAL_ADMIN_NAME`을 생략하면 `Initial Admin`을 사용합니다. 기존 계정도 이름과 비밀번호가 갱신되므로 데모와 관리자 이메일을 먼저 확인합니다.
 
 ```env
 DEMO_EMAIL=demo@example.com
@@ -227,7 +227,7 @@ INITIAL_ADMIN_PASSWORD=replace-with-local-initial-admin-password
 - 데모 계정은 `DEMO_EMAIL`과 로컬 데모 비밀번호 `Demo1234!` 기준으로 유지합니다.
 - `DEMO_RESET_SCHEDULE_ENABLED=true`이면 API 내부 스케줄러가 한국시간 매일 04:00에 `DEMO_EMAIL` 계정과 해당 계정만 단독 소유한 데모 워크스페이스를 삭제한 뒤 기본 데모 데이터로 다시 시드합니다.
 - 다른 회원이 함께 속한 워크스페이스는 삭제하지 않으며, 초기 관리자 시드는 이 자동 스케줄에서 다시 실행하지 않습니다.
-- `INITIAL_ADMIN_EMAIL`을 `DEMO_EMAIL`과 같게 두면 데모 계정 자체가 전역 관리자 계정으로 승격됩니다.
+- 데모 계정이 전역 관리자로 승격되지 않도록 `INITIAL_ADMIN_EMAIL`은 `DEMO_EMAIL`과 다른 주소를 사용합니다.
 - `INITIAL_ADMIN_PASSWORD`는 저장소 안이 아니라 `C:\secrets\personal-erp\api.env` 같은 저장소 밖 SECRET 파일에 둡니다.
 - seed는 이 비밀번호를 그대로 저장하지 않고 실행 시 argon2 hash로 변환합니다.
 - 운영에서는 예시 비밀번호를 재사용하지 말고 환경별 최초 로그인 비밀번호를 별도로 발급합니다.
@@ -293,15 +293,15 @@ npm run dev
 1. Web `http://localhost:3000`에서 `demo@example.com` / `Demo1234!`로 로그인합니다.
 2. `/reference-data/funding-accounts`에서 `사업 운영 통장` 또는 `사업용 카드`가 `ACTIVE` 상태인지 확인합니다.
 3. `/imports`에서 `업로드 배치 등록`을 엽니다.
-4. 텍스트 데모는 `직접 붙여넣기`를 고르고 아래처럼 UTF-8 본문을 입력합니다.
+4. 텍스트 데모는 `직접 붙여넣기`를 고르고 아래처럼 UTF-8 본문을 입력합니다. `YYYY-MM`은 `/periods`에 표시된 최신 진행월로 바꿉니다.
 
 ```csv
 date,title,amount
-2026-04-12,Coffee beans,19800
-2026-04-13,Fuel refill,84000
+YYYY-MM-12,Coffee beans,-19800
+YYYY-MM-13,Fuel refill,-84000
 ```
 
-5. IM뱅크 PDF 데모는 원본 형식을 `IM뱅크 PDF`로 바꾸고, 활성 계좌/카드를 선택한 뒤 IM뱅크 거래내역 PDF를 첨부합니다. PDF는 10MB 이하, PDF magic bytes/확장자/content-type 검증을 통과해야 하며, 원본 파일 자체는 저장하지 않습니다.
+5. IM뱅크 PDF 데모는 원본 형식을 `IM뱅크 PDF`로 바꾸고, 활성 은행 계좌를 선택한 뒤 IM뱅크 거래내역 PDF를 첨부합니다. PDF는 10MB 이하, PDF magic bytes/확장자/content-type 검증을 통과해야 하며, 원본 파일 자체는 저장하지 않습니다.
 6. 배치가 생성되면 `/imports/[batchId]` 작업대에서 읽기 완료 행, 등록 가능 행, 연결 완료 행을 확인합니다. 운영 중에는 최신 진행월 범위의 행만 수집 거래로 등록할 수 있습니다.
 7. 행별 `등록 준비`는 계획 항목 매칭, 카테고리 보완, 중복 후보를 먼저 보여주고 단건 수집 거래로 등록합니다.
 8. `선택 행 일괄 등록` 또는 `등록 가능 행 일괄 등록`은 백그라운드 Job을 시작하고, 화면에서 처리 건수/성공/실패/진행률을 확인합니다.

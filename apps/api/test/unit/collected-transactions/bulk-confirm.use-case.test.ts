@@ -73,3 +73,22 @@ test('BulkConfirmCollectedTransactionsUseCase narrows ready transaction lookup w
     ['tx-1', 'missing-tx']
   );
 });
+
+test('Explicit invalid selections are rejected before looking up any ready transactions', async () => {
+  let queried = false;
+  const useCase = new BulkConfirmCollectedTransactionsUseCase(
+    {
+      findReadyIds: async () => {
+        queried = true;
+        return ['unrelated'];
+      }
+    } as never,
+    { execute: async () => assert.fail('unexpected confirmation') } as never
+  );
+  for (const ids of [[], ['   '], ['tx-1', '  '], [null], null]) {
+    await assert.rejects(
+      useCase.execute(testUser, { transactionIds: ids as string[] })
+    );
+  }
+  assert.equal(queried, false);
+});

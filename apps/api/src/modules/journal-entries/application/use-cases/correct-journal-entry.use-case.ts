@@ -93,6 +93,19 @@ export class CorrectJournalEntryUseCase {
 
       assertJournalEntryCanBeCorrected(originalJournalEntry.status);
 
+      // 다른 월에서 대체하면 원래 월의 마감과 이미 이월된 기초 잔액이 달라진다.
+      if (originalJournalEntry.periodId !== allocatedEntryNumber.period.id) {
+        throw conflictError(
+          '정정 전표는 원전표와 같은 운영 기간에만 작성할 수 있습니다. 다른 기간에는 역분개를 사용해 주세요.'
+        );
+      }
+
+      if (originalJournalEntry.hasPostedRepayment) {
+        throw conflictError(
+          '상환 일정에 연결된 전표는 먼저 역분개하여 상환 상태를 복원해 주세요.'
+        );
+      }
+
       await ctx.assertAdjustmentReferencesExist(
         workspaceScope,
         normalizedLines

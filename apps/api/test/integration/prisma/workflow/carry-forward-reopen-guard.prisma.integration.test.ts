@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type {
+  CloseAccountingPeriodResponse,
+  FinancialStatementsView,
+  ForecastResponse,
+  JournalEntryItem
+} from '@personal-erp/contracts';
 import { TransactionType } from '@prisma/client';
+import { auditAccountingIntegrity } from '../../../../prisma/accounting-integrity';
 import {
   cleanupIntegrationWorkspaceFixture,
   createIntegrationWorkspaceFixture,
@@ -8,7 +15,7 @@ import {
   type RealApiPrismaIntegrationContext
 } from '../../../support/prisma/context';
 
-test('Real API/DB integration blocks reopening after carry-forward outputs are generated', async (t) => {
+test('Real API/DB integration protects carried-forward totals while allowing a later reversal', async (t) => {
   let context: RealApiPrismaIntegrationContext | null = null;
   let fixture: Awaited<
     ReturnType<typeof createIntegrationWorkspaceFixture>
@@ -344,6 +351,110 @@ test('Real API/DB integration blocks reopening after carry-forward outputs are g
       }),
       4
     );
+
+    const expense = await context.prisma.accountSubject.findUniqueOrThrow({
+      where: { ledgerId_code: { ledgerId: fixture.ledgerId, code: '5100' } },
+      select: { id: true }
+    });
+    const rejected = await context.request(
+      `/journal-entries/${confirmedEntry.id}/correct`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: {
+          entryDate: '2026-07-02',
+          reason: 'Attempt to replace the June entry in July.',
+          lines: [
+            {
+              accountSubjectId: expense.id,
+              debitAmount: 110_000,
+              creditAmount: 0
+            },
+            {
+              accountSubjectId: fixture.assetAccountSubjectId,
+              fundingAccountId: fixture.fundingAccountId,
+              debitAmount: 0,
+              creditAmount: 110_000
+            }
+          ]
+        }
+      }
+    );
+    assert.equal(rejected.status, 409);
+    assert.equal(
+      (
+        await context.prisma.journalEntry.findUniqueOrThrow({
+          where: { id: confirmedEntry.id },
+          select: { status: true }
+        })
+      ).status,
+      'POSTED'
+    );
+
+    const reversal = await context.request(
+      `/journal-entries/${confirmedEntry.id}/reverse`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: { entryDate: '2026-07-02', reason: 'Reverse the June expense.' }
+      }
+    );
+    assert.equal(reversal.status, 201);
+    assert.equal(
+      (reversal.body as JournalEntryItem).entryNumber,
+      '202607-0001'
+    );
+
+    const regenerated = await context.request(
+      '/financial-statements/generate',
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: { periodId: openedPeriod.id }
+      }
+    );
+    assert.equal(regenerated.status, 201);
+    const { snapshots } = regenerated.body as FinancialStatementsView;
+    assert.deepEqual(
+      snapshots.map((snapshot) => snapshot.payload),
+      (
+        financialStatementsResponse.body as FinancialStatementsView
+      ).snapshots.map((snapshot) => snapshot.payload)
+    );
+    assert.equal(
+      snapshots
+        .find((item) => item.statementKind === 'CASH_FLOW_SUMMARY')
+        ?.payload.summary.find((metric) => metric.label === '순현금흐름')
+        ?.amountWon,
+      -120_000
+    );
+
+    const forecast = await context.request(
+      `/forecast/monthly?periodId=${carryForward.targetPeriod.id}`,
+      { headers: authHeaders }
+    );
+    assert.equal(forecast.status, 200);
+    assert.equal(
+      (forecast.body as ForecastResponse).categoryDrivers.find(
+        (driver) => driver.categoryName === 'Prisma CarryForward Expense'
+      )?.confirmedWon,
+      -120_000
+    );
+    const targetClose = await context.request(
+      `/accounting-periods/${carryForward.targetPeriod.id}/close`,
+      { method: 'POST', headers: authHeaders, body: {} }
+    );
+    assert.equal(targetClose.status, 201);
+    const { closingSnapshot } =
+      targetClose.body as CloseAccountingPeriodResponse;
+    assert.equal(closingSnapshot.totalAssetAmount, 1_500_000);
+    assert.equal(closingSnapshot.totalEquityAmount, 1_500_000);
+    assert.equal(closingSnapshot.periodPnLAmount, 120_000);
+    const audit = await auditAccountingIntegrity(
+      context.prisma,
+      fixture.ledgerId
+    );
+    assert.deepEqual(audit.findings, []);
   } finally {
     if (context && fixture) {
       await cleanupIntegrationWorkspaceFixture(context.prisma, fixture);

@@ -23,6 +23,7 @@ import {
   fromPrismaMoneyWon,
   type PrismaMoneyLike
 } from '../../../../common/money/prisma-money';
+import { lockCollectingPeriod } from '../../../accounting-periods/public';
 import { PrismaService } from '../../../../common/prisma/prisma.service';
 import {
   assertCollectedTransactionCanBeDeleted,
@@ -143,32 +144,31 @@ export class PrismaCollectedTransactionStoreAdapter implements CollectedTransact
   async createInWorkspace(
     record: CreateCollectedTransactionRecord
   ): Promise<StoredCollectedTransaction> {
-    const postingSetup = await this.resolvePostingSetupInClient(
-      this.prisma,
-      record
-    );
+    return this.prisma.$transaction(async (tx) => {
+      await lockCollectingPeriod(tx, record);
+      const postingSetup = await this.resolvePostingSetupInClient(tx, record);
+      const created = await tx.collectedTransaction.create({
+        data: {
+          tenantId: record.tenantId,
+          ledgerId: record.ledgerId,
+          periodId: record.periodId,
+          ledgerTransactionTypeId: postingSetup.ledgerTransactionTypeId,
+          fundingAccountId: record.fundingAccountId,
+          counterpartyFundingAccountId:
+            record.counterpartyFundingAccountId ?? null,
+          fundingAccountDirection: postingSetup.fundingAccountDirection,
+          categoryId: record.categoryId,
+          title: record.title,
+          occurredOn: record.businessDate,
+          amount: record.amountWon,
+          status: postingSetup.status,
+          memo: record.memo
+        },
+        select: buildCollectedTransactionSelect()
+      });
 
-    const created = await this.prisma.collectedTransaction.create({
-      data: {
-        tenantId: record.tenantId,
-        ledgerId: record.ledgerId,
-        periodId: record.periodId,
-        ledgerTransactionTypeId: postingSetup.ledgerTransactionTypeId,
-        fundingAccountId: record.fundingAccountId,
-        counterpartyFundingAccountId:
-          record.counterpartyFundingAccountId ?? null,
-        fundingAccountDirection: postingSetup.fundingAccountDirection,
-        categoryId: record.categoryId,
-        title: record.title,
-        occurredOn: record.businessDate,
-        amount: record.amountWon,
-        status: postingSetup.status,
-        memo: record.memo
-      },
-      select: buildCollectedTransactionSelect()
+      return mapCollectedTransactionRecordToStoredTransaction(created);
     });
-
-    return mapCollectedTransactionRecordToStoredTransaction(created);
   }
 
   async updateInWorkspace(
@@ -176,6 +176,10 @@ export class PrismaCollectedTransactionStoreAdapter implements CollectedTransact
     record: UpdateCollectedTransactionRecord
   ): Promise<StoredCollectedTransaction> {
     return this.prisma.$transaction(async (tx) => {
+      await lockCollectingPeriod(tx, {
+        ...workspace,
+        periodId: record.periodId
+      });
       const current = await tx.collectedTransaction.findFirst({
         where: {
           id: record.id,
@@ -403,17 +407,16 @@ export class PrismaCollectedTransactionStoreAdapter implements CollectedTransact
 
   private async resolvePostingSetupInClient(
     client: Pick<Prisma.TransactionClient, 'ledgerTransactionType' | 'account'>,
-    record: Pick<
-      CreateCollectedTransactionRecord,
-      | 'tenantId'
-      | 'ledgerId'
-      | 'type'
-      | 'ledgerTransactionTypeId'
-      | 'fundingAccountId'
-      | 'counterpartyFundingAccountId'
-      | 'fundingAccountDirection'
-      | 'categoryId'
-    >
+    record: CollectedTransactionWorkspaceScope &
+      Pick<
+        UpdateCollectedTransactionRecord,
+        | 'type'
+        | 'ledgerTransactionTypeId'
+        | 'fundingAccountId'
+        | 'counterpartyFundingAccountId'
+        | 'fundingAccountDirection'
+        | 'categoryId'
+      >
   ) {
     const fundingAccounts = await client.account.findMany({
       where: {
@@ -461,13 +464,32 @@ export class PrismaCollectedTransactionStoreAdapter implements CollectedTransact
       },
       select: {
         id: true,
+        flowKind: true,
         postingPolicyKey: true
       }
     });
 
     if (!ledgerTransactionType) {
+      if (record.ledgerTransactionTypeId) {
+        throw new BadRequestException(
+          '선택한 거래유형을 현재 장부에서 사용할 수 없습니다.'
+        );
+      }
       throw new InternalServerErrorException(
         '현재 Ledger에 수집 거래용 기본 거래유형 마스터가 준비되어 있지 않습니다.'
+      );
+    }
+
+    if (
+      record.ledgerTransactionTypeId &&
+      (ledgerTransactionType.postingPolicyKey === 'OPENING_BALANCE' ||
+        ledgerTransactionType.postingPolicyKey === 'CARRY_FORWARD' ||
+        mapLedgerTransactionFlowKindToCollectedTransactionType(
+          ledgerTransactionType.flowKind
+        ) !== record.type)
+    ) {
+      throw new BadRequestException(
+        '선택한 거래유형과 수집 거래 구분이 일치하지 않습니다.'
       );
     }
 

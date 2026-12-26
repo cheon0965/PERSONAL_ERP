@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { ReportingBasisStatus } from '@personal-erp/contracts';
 import { sumMoneyWon } from '@personal-erp/money';
 import { AccountingPeriodStatus, Prisma } from '@prisma/client';
+import { EFFECTIVE_JOURNAL_ENTRY_STATUSES } from '../../../common/accounting/journal-entry-status';
 import {
   fromPrismaMoneyWon,
   type PrismaMoneyLike
@@ -9,10 +10,15 @@ import {
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { readWorkspaceCurrentFundingBalanceWon } from '../../funding-accounts/readers/funding-account-live-balance.reader';
 import {
-  findLatestLockedPeriod,
+  selectTrendPeriods,
   findPreviousLockedPeriod,
   selectOperationalPeriod
 } from '../../reporting/model/reporting-period-selection';
+
+import {
+  planMatchInclude,
+  type PlanMatch
+} from '../../reporting/model/reporting-metrics';
 
 const dashboardPeriodInclude =
   Prisma.validator<Prisma.AccountingPeriodInclude>()({
@@ -50,7 +56,7 @@ type DashboardJournalLineRecord = {
   };
 };
 
-type DashboardPlanItemRecord = {
+type DashboardPlanItemRecord = PlanMatch & {
   plannedAmount: number;
   status: 'DRAFT' | 'MATCHED' | 'CONFIRMED' | 'SKIPPED' | 'EXPIRED';
   ledgerTransactionTypeId: string;
@@ -100,51 +106,49 @@ export class DashboardReadRepository {
     ledgerId: string;
     periodId?: string;
   }): Promise<DashboardSummaryReadModel | null> {
-    const [user, periods, currentFundingBalanceWon, ledgerTransactionTypes] =
-      await Promise.all([
-        this.prisma.user.findUniqueOrThrow({
-          where: { id: input.userId },
-          select: {
-            settings: {
-              select: {
-                minimumReserveWon: true
-              }
+    const [user, periods, ledgerTransactionTypes] = await Promise.all([
+      this.prisma.user.findUniqueOrThrow({
+        where: { id: input.userId },
+        select: {
+          settings: {
+            select: {
+              minimumReserveWon: true
             }
           }
-        }),
-        this.prisma.accountingPeriod.findMany({
-          where: {
-            tenantId: input.tenantId,
-            ledgerId: input.ledgerId
-          },
-          include: dashboardPeriodInclude,
-          orderBy: [{ year: 'desc' }, { month: 'desc' }]
-        }),
-        readWorkspaceCurrentFundingBalanceWon(this.prisma, {
+        }
+      }),
+      this.prisma.accountingPeriod.findMany({
+        where: {
           tenantId: input.tenantId,
           ledgerId: input.ledgerId
-        }),
-        this.prisma.ledgerTransactionType.findMany({
-          where: {
-            tenantId: input.tenantId,
-            ledgerId: input.ledgerId,
-            isActive: true
-          }
-        })
-      ]);
+        },
+        include: dashboardPeriodInclude,
+        orderBy: [{ year: 'desc' }, { month: 'desc' }]
+      }),
+      this.prisma.ledgerTransactionType.findMany({
+        where: {
+          tenantId: input.tenantId,
+          ledgerId: input.ledgerId,
+          isActive: true
+        }
+      })
+    ]);
 
     const targetPeriod = selectOperationalPeriod(periods, input.periodId);
     if (!targetPeriod) {
       return null;
     }
 
-    const latestLockedPeriod = findLatestLockedPeriod(periods);
-    const comparisonPeriod =
+    const comparisonPeriod = findPreviousLockedPeriod(periods, targetPeriod.id);
+    const trendPeriods = selectTrendPeriods(periods, targetPeriod);
+    const currentFundingBalanceWon =
       targetPeriod.status === AccountingPeriodStatus.LOCKED
-        ? findPreviousLockedPeriod(periods, targetPeriod.id)
-        : latestLockedPeriod;
-
-    const trendPeriods = periods.slice(0, 4);
+        ? 0
+        : await readWorkspaceCurrentFundingBalanceWon(
+            this.prisma,
+            { tenantId: input.tenantId, ledgerId: input.ledgerId },
+            targetPeriod.endDate
+          );
     const periodsToLoad = dedupePeriods([
       targetPeriod,
       ...(comparisonPeriod ? [comparisonPeriod] : []),
@@ -160,7 +164,7 @@ export class DashboardReadRepository {
                 tenantId: input.tenantId,
                 ledgerId: input.ledgerId,
                 periodId: period.id,
-                status: 'POSTED'
+                status: { in: [...EFFECTIVE_JOURNAL_ENTRY_STATUSES] }
               }
             },
             include: {
@@ -172,13 +176,16 @@ export class DashboardReadRepository {
             }
           }),
           this.prisma.planItem.findMany({
+            include: planMatchInclude,
             where: {
               tenantId: input.tenantId,
               ledgerId: input.ledgerId,
               periodId: period.id
             }
           }),
-          loadClosingSnapshotMetrics(this.prisma, period.id)
+          period.status === AccountingPeriodStatus.LOCKED
+            ? loadClosingSnapshotMetrics(this.prisma, period.id)
+            : null
         ]);
 
         return [

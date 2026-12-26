@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import * as React from 'react';
 import type { GridRowSelectionModel } from '@mui/x-data-grid';
 import {
@@ -15,12 +16,14 @@ import {
 } from '@mui/material';
 import type {
   CategoryItem,
+  FundingAccountItem,
   ImportBatchBalanceDiscrepancy,
   ImportBatchCollectionJobItem,
   ImportBatchItem
 } from '@personal-erp/contracts';
 import { formatWon } from '@/shared/lib/format';
 import { DataTableCard } from '@/shared/ui/data-table-card';
+import { useGridFilteredRows } from '@/shared/ui/use-grid-filtered-rows';
 import { ResponsiveFilterPanel } from '@/shared/ui/responsive-filter-panel';
 import { buildImportedRowsColumns } from '../model/imports.columns';
 import {
@@ -56,6 +59,7 @@ export function ImportedRowsGrid({
   rows,
   selectedRowIds,
   bulkCollectForm,
+  bulkFundingAccounts,
   categories,
   bulkCollectJob,
   bulkCollectPending,
@@ -73,6 +77,7 @@ export function ImportedRowsGrid({
   collectableRowCount: number;
   selectedCollectableRowCount: number;
   bulkCollectForm: BulkCollectFormState;
+  bulkFundingAccounts: FundingAccountItem[];
   categories: CategoryItem[];
   bulkCollectJob: ImportBatchCollectionJobItem | null;
   bulkCollectPending: boolean;
@@ -80,19 +85,29 @@ export function ImportedRowsGrid({
   onBulkCollectFormChange: (patch: Partial<BulkCollectFormState>) => void;
   onSelectedRowIdsChange: (rowIds: string[]) => void;
   onPrepareCollect: (row: ImportedRowTableItem) => void;
-  onBulkCollect: (rowIds?: string[]) => void;
+  onBulkCollect: (rowIds: string[], fundingAccountId: string) => void;
   onCancelBulkCollect: () => void;
 }) {
+  const { canEdit } = useWorkspaceAccess();
+  const [chosenFundingAccountId, setChosenFundingAccountId] =
+    React.useState('');
+  const bulkFundingAccountId =
+    selectedBatch?.fundingAccountId ??
+    bulkFundingAccounts.find((account) => account.id === chosenFundingAccountId)
+      ?.id ??
+    '';
   const [filters, setFilters] = React.useState<ImportedRowsFilters>({
     keyword: '',
     parseStatus: '',
     collectionStatus: '',
     periodScope: ''
   });
-  const filteredRows = React.useMemo(
+  const tableRows = React.useMemo(
     () => filterImportedRows(rows, filters),
     [filters, rows]
   );
+  const gridFilter = useGridFilteredRows(tableRows);
+  const filteredRows = gridFilter.rows;
   React.useEffect(() => {
     const visibleRowIds = new Set(filteredRows.map((row) => row.id));
     const nextSelectedRowIds = selectedRowIds.filter((rowId) =>
@@ -186,7 +201,9 @@ export function ImportedRowsGrid({
       ? `선택 행 일괄 등록 (${visibleSelectedCollectableRowCount}건)`
       : `등록 가능 행 일괄 등록 (${visibleCollectableRowCount}건)`;
   const bulkCollectDisabled =
+    !canEdit ||
     bulkCollectPending ||
+    !bulkFundingAccountId ||
     (visibleSelectedRowsCount > 0
       ? visibleSelectedCollectableRowCount === 0
       : visibleCollectableRowCount === 0);
@@ -634,6 +651,34 @@ export function ImportedRowsGrid({
               </Stack>
             </Box>
             <Stack spacing={1}>
+              {!selectedBatch.fundingAccountId ? (
+                <TextField
+                  select
+                  label="일괄 등록 자금수단"
+                  size="small"
+                  value={bulkFundingAccountId}
+                  onChange={(event) =>
+                    setChosenFundingAccountId(event.target.value)
+                  }
+                  disabled={
+                    !canEdit ||
+                    bulkCollectPending ||
+                    !bulkFundingAccounts.length
+                  }
+                  helperText={
+                    bulkFundingAccounts.length
+                      ? '배치에 연결된 자금수단이 없습니다. 이번 일괄 등록에 사용할 자금수단을 선택해 주세요.'
+                      : '이 배치에 사용할 수 있는 활성 자금수단이 없습니다.'
+                  }
+                >
+                  <MenuItem value="">선택해 주세요</MenuItem>
+                  {bulkFundingAccounts.map((account) => (
+                    <MenuItem key={account.id} value={account.id}>
+                      {account.name}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              ) : null}
               <Stack
                 direction={{ xs: 'column', md: 'row' }}
                 spacing={1}
@@ -641,13 +686,16 @@ export function ImportedRowsGrid({
                 alignItems={{ xs: 'stretch', md: 'center' }}
               >
                 <Typography variant="body2" color="text.secondary">
-                  선택한 행이 있으면 그 범위에만 적용하고, 선택이 없으면 현재
-                  배치의 현재 운영월 등록 가능 행 전체를 대상으로 처리합니다.
+                  선택한 행이 없으면 모든 페이지에서 현재 필터에 맞는 운영월
+                  등록 가능 행을 처리합니다.
                 </Typography>
                 <Button
                   variant="contained"
                   onClick={() => {
-                    onBulkCollect(targetRows.map((row) => row.id));
+                    onBulkCollect(
+                      targetRows.map((row) => row.id),
+                      bulkFundingAccountId
+                    );
                   }}
                   disabled={bulkCollectDisabled}
                 >
@@ -686,7 +734,7 @@ export function ImportedRowsGrid({
                             size="small"
                             color="warning"
                             variant="outlined"
-                            disabled={cancelBulkCollectPending}
+                            disabled={!canEdit || cancelBulkCollectPending}
                             onClick={onCancelBulkCollect}
                           >
                             작업 중단
@@ -705,16 +753,17 @@ export function ImportedRowsGrid({
           </Stack>
         ) : null
       }
-      rows={filteredRows}
+      rows={tableRows}
+      gridFilter={gridFilter}
       columns={buildImportedRowsColumns({
         onPrepareCollect
       })}
       height={420}
-      checkboxSelection
+      checkboxSelection={canEdit}
       rowSelectionModel={rowSelectionModel}
       onRowSelectionModelChange={handleRowSelectionModelChange}
       isRowSelectable={(params) =>
-        collectableRowIdSet.has(String(params.row.id))
+        canEdit && collectableRowIdSet.has(String(params.row.id))
       }
     />
   );

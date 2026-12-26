@@ -37,6 +37,34 @@ export function createCollectedTransactionReadMethods(
   } = context;
 
   return {
+    aggregate: async ({
+      where
+    }: {
+      where: {
+        tenantId: string;
+        ledgerId: string;
+        periodId: string;
+        status: { in: readonly string[] };
+      };
+    }) => {
+      const rows = state.collectedTransactions.filter(
+        (t) =>
+          t.tenantId === where.tenantId &&
+          t.ledgerId === where.ledgerId &&
+          t.periodId === where.periodId &&
+          where.status.in.includes(t.status)
+      );
+      return {
+        _count: { _all: rows.length },
+        _max: {
+          occurredOn: rows.reduce<Date | null>(
+            (latest, t) =>
+              !latest || t.occurredOn > latest ? t.occurredOn : latest,
+            null
+          )
+        }
+      };
+    },
     count: async (args: {
       where?: {
         tenantId?: string;
@@ -109,6 +137,7 @@ export function createCollectedTransactionReadMethods(
       };
       select?: {
         id?: boolean;
+        periodId?: boolean;
         occurredOn?: boolean;
         title?: boolean;
         amount?: boolean;
@@ -338,6 +367,7 @@ export function createCollectedTransactionReadMethods(
       if (args.select) {
         return {
           ...(args.select.id ? { id: candidate.id } : {}),
+          ...(args.select.periodId ? { periodId: candidate.periodId } : {}),
           ...(args.select.occurredOn
             ? { occurredOn: candidate.occurredOn }
             : {}),

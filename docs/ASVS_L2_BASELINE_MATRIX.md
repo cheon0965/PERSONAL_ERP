@@ -40,14 +40,16 @@ ASVS 전체 조항의 대체물이 아니라, 현재 프로젝트 범위에 맞�
 
 ### 접근통제
 
-- 현재 상태: 전역 guard, 워크스페이스 기반 tenant/ledger/membership role 검증, 목록/집계 응답의 current 워크스페이스 범위 분리
+- 현재 상태: 전역 guard, 워크스페이스 기반 tenant/ledger/membership role 검증, 목록과 집계 응답의 사업장 범위 분리, 전역 관리자의 선택 사업장 지원 권한, 마지막 활성 소유자 보호
 - 근거 파일:
   `apps/api/src/common/auth/jwt-auth.guard.ts`
+  `apps/api/src/common/auth/authenticated-workspace-resolver.ts`
+  `apps/api/src/modules/admin/infrastructure/services/active-owner.policy.ts`
   `apps/api/src/modules/collected-transactions/application/use-cases/create-collected-transaction.use-case.ts`
   `apps/api/src/modules/recurring-rules/application/use-cases/create-recurring-rule.use-case.ts`
   `apps/api/test/request-api/**/*.test.ts`
 - 판정: `적용`
-- 다음 단계: 관리자/다중권한 기능 추가 시 재판정
+- 다음 단계: 관리자 지원 범위나 역할 정책 변경 시 사업장 간 접근 차단과 마지막 활성 소유자 보호를 재검증
 
 ### 입력 검증
 
@@ -148,7 +150,7 @@ ASVS 전체 조항의 대체물이 아니라, 현재 프로젝트 범위에 맞�
 
 ### 파일 업로드 보안
 
-- 현재 상태: `ImportBatch` 생성 시 UTF-8 텍스트 본문 업로드 API와 활성 계좌/카드 연결이 필요한 IM뱅크 PDF·우리은행/우리카드 HTML `multipart/form-data` 파일첨부 업로드 API가 존재함. PDF magic bytes, 확장자, content-type, 10MB 제한을 확인하고 원본 PDF 파일 storage는 아직 없음. 우리은행/우리카드 HTML은 저장 HTML과 암호화 VestMail 원본을 파싱하되 업로드된 dynamic JavaScript는 실행하지 않고 서버 내 SEED/CBC 구현으로만 복호화함
+- 현재 상태: `ImportBatch` 생성 시 UTF-8 텍스트 본문 업로드 API와 `multipart/form-data` 파일 업로드 API가 존재함. IM뱅크·KB국민은행 PDF와 우리은행 HTML은 활성 은행 계좌에, 우리카드 HTML은 활성 카드에만 연결할 수 있음. PDF magic bytes, 확장자, content-type, 10MB 제한을 확인하고 원본 PDF 파일 storage는 아직 없음. 우리은행/우리카드 HTML은 저장 HTML과 암호화 VestMail 원본을 파싱하되 업로드된 dynamic JavaScript는 실행하지 않고 서버 내 SEED/CBC 구현으로만 복호화함
 - 근거 파일: `apps/api/src/modules/import-batches/*`, `apps/web/src/features/imports/*`
 - 판정: `부분 적용`
 - 다음 단계: 파일 storage 도입 시 백신/콘텐츠 검증, 보존 기간, 다운로드 권한, 개인정보 마스킹 정책 추가

@@ -200,7 +200,7 @@ module-name/
 
 - 루트 공용 `.env`를 기본값으로 쓰지 않습니다.
 - 기본 권장 방식은 `PERSONAL_ERP_SECRET_DIR`가 가리키는 외부 SECRET 폴더를 사용하는 것입니다.
-- 현재 문서의 기본 경로 예시는 [`.secret-dir.local`](../.secret-dir.local) 에 정의된 `C:\secrets\personal-erp` 입니다.
+- [경로 설정 예시](../env-examples/secret-dir.local.example)를 저장소 루트의 `.secret-dir.local`로 복사하고 SECRET 폴더의 실제 경로를 지정합니다. 기본 예시는 `C:\secrets\personal-erp`입니다.
 - 현재 실제 기준 파일은 `C:\secrets\personal-erp\api.env`, `C:\secrets\personal-erp\web.env` 입니다.
 - 로컬 대체 응답 설정으로 API는 `apps/api/.env`, 웹은 `apps/web/.env.local`도 읽을 수 있습니다.
 - 앱 시작 시 env를 검증합니다.

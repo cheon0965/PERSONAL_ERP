@@ -211,13 +211,13 @@ export class PrismaRecurringRuleStoreAdapter implements RecurringRuleStorePort {
         counterpartyFundingAccountId:
           record.counterpartyFundingAccountId ?? null,
         fundingAccountDirection: postingSetup.fundingAccountDirection,
-        categoryId: record.categoryId,
+        categoryId: record.categoryId ?? null,
         title: record.title,
         amountWon: record.amountWon,
         frequency: record.frequency,
-        dayOfMonth: record.dayOfMonth,
+        dayOfMonth: record.dayOfMonth ?? null,
         startDate: record.startDate,
-        endDate: record.endDate,
+        endDate: record.endDate ?? null,
         isActive: record.isActive,
         nextRunDate: record.nextRunDate
       },
@@ -335,6 +335,7 @@ async function resolveRecurringPostingSetup(
       where: {
         tenantId: record.tenantId,
         ledgerId: record.ledgerId,
+        status: 'ACTIVE',
         id: {
           in: [
             record.accountId,
@@ -351,13 +352,19 @@ async function resolveRecurringPostingSetup(
           where: {
             id: record.categoryId,
             tenantId: record.tenantId,
-            ledgerId: record.ledgerId
+            ledgerId: record.ledgerId,
+            isActive: true
           },
           select: { id: true, kind: true }
         })
       : Promise.resolve(null)
   ]);
   const primary = accounts.find((item) => item.id === record.accountId);
+  if (record.categoryId && !category) {
+    throw new BadRequestException(
+      '선택한 반복 규칙 카테고리를 사용할 수 없습니다.'
+    );
+  }
   const counterparty = record.counterpartyFundingAccountId
     ? accounts.find((item) => item.id === record.counterpartyFundingAccountId)
     : null;

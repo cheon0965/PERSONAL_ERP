@@ -13,6 +13,7 @@ test('standard account subject catalog exposes the complete system chart', () =>
     [
       '1010',
       '2100',
+      '2200',
       '3100',
       '4100',
       '4110',

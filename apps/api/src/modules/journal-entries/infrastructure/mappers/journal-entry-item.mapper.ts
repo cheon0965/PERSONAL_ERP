@@ -44,6 +44,7 @@ export type JournalEntryRecord = {
   correctionReason?: string | null;
   createdByActorType: AuditActorType;
   createdByMembershipId?: string | null;
+  postedLiabilityRepayment?: { id: string } | null;
   sourceCollectedTransaction: {
     id: string;
     title: string;
@@ -65,6 +66,7 @@ export function mapJournalEntryRecordToItem(
     status: record.status,
     sourceKind: record.sourceKind,
     memo: record.memo,
+    ...(record.postedLiabilityRepayment ? { hasPostedRepayment: true } : {}),
     sourceCollectedTransactionId: record.sourceCollectedTransaction?.id ?? null,
     sourceCollectedTransactionTitle:
       record.sourceCollectedTransaction?.title ?? null,

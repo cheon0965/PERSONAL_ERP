@@ -23,11 +23,14 @@ export function NavigationAccessBoundary({
   const navigationQuery = useQuery({
     queryKey: workspaceNavigationQueryKey,
     queryFn: getWorkspaceNavigationTree,
-    enabled: !isSystemAdmin || hasWorkspaceContext
+    enabled: hasWorkspaceContext
   });
   const items = navigationQuery.data?.items ?? [];
 
-  if (isSystemAdmin && pathname.startsWith('/admin')) {
+  if (
+    isSystemAdmin &&
+    (pathname === '/admin' || pathname.startsWith('/admin/'))
+  ) {
     return <>{children}</>;
   }
 
@@ -57,11 +60,53 @@ export function NavigationAccessBoundary({
   }
 
   if (
-    navigationQuery.isSuccess &&
-    items.length > 0 &&
-    !isPathAllowed(pathname, items)
+    !hasWorkspaceContext &&
+    (pathname === '/settings' || pathname === '/dashboard')
   ) {
-    const firstHref = findFirstHref(items) ?? '/dashboard';
+    return <>{children}</>;
+  }
+
+  if (!hasWorkspaceContext) {
+    return (
+      <Alert
+        severity="info"
+        action={
+          <Button component={Link} href="/settings">
+            설정으로 이동
+          </Button>
+        }
+      >
+        업무 화면을 열려면 먼저 사업장과 장부를 연결해 주세요.
+      </Alert>
+    );
+  }
+
+  if (navigationQuery.isPending) {
+    return (
+      <Typography role="status">메뉴 권한을 확인하고 있습니다.</Typography>
+    );
+  }
+
+  if (navigationQuery.isError) {
+    return (
+      <Alert
+        severity="error"
+        action={
+          <Button
+            disabled={navigationQuery.isFetching}
+            onClick={() => void navigationQuery.refetch()}
+          >
+            다시 시도
+          </Button>
+        }
+      >
+        메뉴 권한을 확인하지 못했습니다.
+      </Alert>
+    );
+  }
+
+  if (!isPathAllowed(pathname, items)) {
+    const firstHref = findFirstHref(items);
 
     return (
       <Stack spacing={appLayout.pageGap}>
@@ -78,11 +123,13 @@ export function NavigationAccessBoundary({
             있습니다. 메뉴 권한을 조정하거나 허용된 화면으로 이동해 주세요.
           </Typography>
         </Alert>
-        <div>
-          <Button component={Link} href={firstHref} variant="contained">
-            허용된 첫 화면으로 이동
-          </Button>
-        </div>
+        {firstHref ? (
+          <div>
+            <Button component={Link} href={firstHref} variant="contained">
+              허용된 첫 화면으로 이동
+            </Button>
+          </div>
+        ) : null}
       </Stack>
     );
   }

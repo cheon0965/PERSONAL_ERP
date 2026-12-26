@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { AccountingPeriodStatus, Prisma } from '@prisma/client';
+import { EFFECTIVE_JOURNAL_ENTRY_STATUSES } from '../../../../common/accounting/journal-entry-status';
 import {
-  AccountingPeriodStatus,
-  JournalEntryStatus,
-  Prisma
-} from '@prisma/client';
+  lockAccountingPeriod,
+  assertLockedClosingSnapshot
+} from '../../../accounting-periods/public';
 import { PrismaService } from '../../../../common/prisma/prisma.service';
 import {
   fromPrismaMoneyWon,
@@ -136,7 +137,7 @@ export class PrismaFinancialStatementGenerationAdapter implements FinancialState
             tenantId,
             ledgerId,
             periodId: period.id,
-            status: JournalEntryStatus.POSTED
+            status: { in: [...EFFECTIVE_JOURNAL_ENTRY_STATUSES] }
           }
         },
         include: {
@@ -149,9 +150,12 @@ export class PrismaFinancialStatementGenerationAdapter implements FinancialState
           },
           fundingAccount: {
             select: {
+              id: true,
+              type: true,
               name: true
             }
-          }
+          },
+          journalEntry: { select: { sourceKind: true } }
         }
       }),
       previousLockedPeriod
@@ -201,6 +205,8 @@ export class PrismaFinancialStatementGenerationAdapter implements FinancialState
     >[0]
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      await lockAccountingPeriod(tx, input);
+      await assertLockedClosingSnapshot(tx, input);
       for (const [statementKind, payload] of input.payloads) {
         await tx.financialStatementSnapshot.upsert({
           where: {

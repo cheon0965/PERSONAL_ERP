@@ -83,6 +83,7 @@ export abstract class CarryForwardGenerationPort {
       startDate: Date;
       endDate: Date;
     };
+    replaceRecordId: string | null;
     existingTargetPeriod: {
       id: string;
     } | null;

@@ -32,7 +32,7 @@ export const mockLiabilityAgreements: LiabilityAgreementItem[] = [
     paymentDay: 25,
     defaultFundingAccountId: 'acc-1',
     defaultFundingAccountName: '사업 운영 통장',
-    liabilityAccountSubjectId: null,
+    liabilityAccountSubjectId: 'as-2200',
     liabilityAccountSubjectName: '차입금',
     interestExpenseCategoryId: 'cat-3',
     interestExpenseCategoryName: '이자비용',
@@ -54,6 +54,7 @@ export const mockLiabilityRepayments: LiabilityRepaymentScheduleItem[] = [
     feeAmount: 0,
     totalAmount: 1_105_000,
     status: 'SCHEDULED',
+    canRescheduleAfterReversal: false,
     linkedPlanItemId: null,
     matchedCollectedTransactionId: null,
     matchedCollectedTransactionTitle: null,
@@ -192,6 +193,7 @@ export function buildLiabilityAgreementFallbackItem(
   context: {
     id?: string;
     defaultFundingAccountName: string;
+    liabilityAccountSubjectName?: string;
     interestExpenseCategoryName?: string | null;
     feeExpenseCategoryName?: string | null;
   }
@@ -211,7 +213,7 @@ export function buildLiabilityAgreementFallbackItem(
     defaultFundingAccountId: input.defaultFundingAccountId,
     defaultFundingAccountName: context.defaultFundingAccountName,
     liabilityAccountSubjectId: input.liabilityAccountSubjectId ?? null,
-    liabilityAccountSubjectName: null,
+    liabilityAccountSubjectName: context.liabilityAccountSubjectName ?? null,
     interestExpenseCategoryId: input.interestExpenseCategoryId ?? null,
     interestExpenseCategoryName: context.interestExpenseCategoryName ?? null,
     feeExpenseCategoryId: input.feeExpenseCategoryId ?? null,
@@ -248,6 +250,7 @@ export function buildLiabilityRepaymentFallbackItem(
       feeAmount
     ),
     status: status ?? 'SCHEDULED',
+    canRescheduleAfterReversal: false,
     linkedPlanItemId: context?.linkedPlanItemId ?? null,
     matchedCollectedTransactionId:
       context?.matchedCollectedTransactionId ?? null,

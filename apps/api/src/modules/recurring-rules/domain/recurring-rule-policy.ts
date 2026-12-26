@@ -1,3 +1,5 @@
+import { validationError } from '../../../common/application/errors/app-error';
+
 type MissingOwnedRecurringRuleReference = 'funding_account' | 'category';
 
 export class MissingOwnedRecurringRuleReferenceError extends Error {
@@ -46,10 +48,14 @@ export function prepareRecurringRuleSchedule(input: {
   nextRunDate: Date;
 } {
   const startDate = new Date(input.startDate);
+  const endDate = input.endDate ? new Date(input.endDate) : undefined;
+  if (endDate && endDate < startDate) {
+    throw validationError('반복 규칙 종료일은 시작일보다 빠를 수 없습니다.');
+  }
 
   return {
     startDate,
-    endDate: input.endDate ? new Date(input.endDate) : undefined,
+    endDate,
     isActive: input.isActive ?? true,
     nextRunDate: startDate
   };

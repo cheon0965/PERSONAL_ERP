@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import type {
-  AccountingPeriodItem,
   AuthenticatedUser,
   OperationsAlertItem,
   OperationsAlertsResponse,
@@ -8,175 +7,30 @@ import type {
   OperationsChecklistItem,
   OperationsChecklistResponse,
   OperationsExceptionsResponse,
-  OperationsExportScope,
   OperationsHubSummary,
   OperationsImportBatchStatusItem,
   OperationsImportStatusSummary,
   OperationsMonthEndSummary,
-  OperationsNoteItem,
   OperationsReadinessStatus,
   OperationsSystemComponentItem,
   OperationsSystemComponentStatus,
   OperationsSystemStatusSummary
 } from '@personal-erp/contracts';
-import {
-  AccountingPeriodStatus,
-  CollectedTransactionStatus,
-  ImportedRowParseStatus,
-  OperationalNoteKind,
-  Prisma
-} from '@prisma/client';
+import { ImportedRowParseStatus } from '@prisma/client';
+import { sumMoneyWon } from '@personal-erp/money';
 import { fromPrismaMoneyWon } from '../../../common/money/prisma-money';
 import { requireCurrentWorkspace } from '../../../common/auth/required-workspace.util';
-import { PrismaService } from '../../../common/prisma/prisma.service';
 import { getApiEnv } from '../../../config/api-env';
 import { OperationsConsoleReadRepository } from '../repositories/operations-console-read.repository';
 
-const _openPeriodStatuses: readonly AccountingPeriodStatus[] = [
-  AccountingPeriodStatus.OPEN,
-  AccountingPeriodStatus.IN_REVIEW,
-  AccountingPeriodStatus.CLOSING
-] as const;
-
-const _unresolvedTransactionStatuses = [
-  CollectedTransactionStatus.COLLECTED,
-  CollectedTransactionStatus.REVIEWED,
-  CollectedTransactionStatus.READY_TO_POST
-] as const;
-
-const exportScopes: readonly OperationsExportScope[] = [
-  'REFERENCE_DATA',
-  'COLLECTED_TRANSACTIONS',
-  'JOURNAL_ENTRIES',
-  'FINANCIAL_STATEMENTS'
-] as const;
-
-const _operationsPeriodInclude =
-  Prisma.validator<Prisma.AccountingPeriodInclude>()({
-    openingBalanceSnapshot: {
-      select: {
-        sourceKind: true
-      }
-    },
-    statusHistory: {
-      orderBy: {
-        changedAt: 'desc'
-      },
-      select: {
-        id: true,
-        fromStatus: true,
-        toStatus: true,
-        eventType: true,
-        reason: true,
-        actorType: true,
-        actorMembershipId: true,
-        changedAt: true
-      }
-    }
-  });
-
-type ReferenceReadinessGap = {
-  key: string;
-  label: string;
-  href: string;
-};
-
-type ImportRowSnapshot = {
-  parseStatus: ImportedRowParseStatus;
-  createdCollectedTransaction?: { id: string } | null;
-};
-
-type ImportBatchSnapshot = {
-  id: string;
-  sourceKind: OperationsImportBatchStatusItem['sourceKind'];
-  fileName: string;
-  rowCount: number;
-  parseStatus: OperationsImportBatchStatusItem['parseStatus'];
-  uploadedAt: Date;
-  rows: ImportRowSnapshot[];
-};
-
-type OperationsSnapshot = {
-  generatedAt: string;
-  currentPeriod: AccountingPeriodItem | null;
-  readinessGaps: ReferenceReadinessGap[];
-  unresolvedTransactions: Array<{
-    id: string;
-    title: string;
-    status: CollectedTransactionStatus;
-    occurredOn: Date;
-  }>;
-  importBatches: ImportBatchSnapshot[];
-  remainingPlanItems: Array<{
-    id: string;
-    plannedAmount: Prisma.Decimal | number;
-  }>;
-  financialStatementSnapshotCount: number;
-  carryForwardCreated: boolean;
-  failedAuditEvents: Array<{
-    id: string;
-    eventName: string;
-    requestId: string | null;
-    occurredAt: Date;
-  }>;
-  successfulAuditEvents: Array<{
-    id: string;
-    eventName: string;
-    requestId: string | null;
-    occurredAt: Date;
-  }>;
-  deniedAuditEvents: Array<{
-    id: string;
-    eventName: string;
-    action: string | null;
-    requestId: string | null;
-    occurredAt: Date;
-  }>;
-};
-
-type ExportPeriodRecord = {
-  id: string;
-  year: number;
-  month: number;
-};
-
-type _BuildExportPayloadInput = {
-  scope: OperationsExportScope;
-  tenantId: string;
-  ledgerId: string;
-  periodId: string | null;
-  rangeLabel: string;
-};
-
-type _BuildExportPayloadResult = {
-  rowCount: number;
-  rangeLabel: string;
-  payload: string;
-};
-
-type CsvCell = string | number | boolean | Date | null | undefined;
-type CsvRow = CsvCell[];
-
-type OperationalNoteRecord = {
-  id: string;
-  kind: OperationalNoteKind;
-  title: string;
-  body: string;
-  relatedHref: string | null;
-  periodId: string | null;
-  authorMembershipId: string;
-  createdAt: Date;
-  updatedAt: Date;
-  period?: {
-    year: number;
-    month: number;
-  } | null;
-};
+import type {
+  ImportBatchSnapshot,
+  OperationsSnapshot
+} from '../model/operations-console-read.model';
 
 @Injectable()
 export class OperationsConsoleService {
   constructor(
-    private readonly prisma: PrismaService,
     private readonly operationsConsoleReadRepository: OperationsConsoleReadRepository
   ) {}
 
@@ -249,7 +103,7 @@ export class OperationsConsoleService {
   private buildChecklist(
     snapshot: OperationsSnapshot
   ): OperationsChecklistResponse {
-    const unresolvedCount = snapshot.unresolvedTransactions.length;
+    const unresolvedCount = snapshot.unresolvedTransactionCount;
     const importStatus = this.buildImportStatus(snapshot);
     const monthEnd = this.buildMonthEndSummary(snapshot);
     const hasPeriod = Boolean(snapshot.currentPeriod);
@@ -485,18 +339,17 @@ export class OperationsConsoleService {
       });
     }
 
-    if (snapshot.unresolvedTransactions.length > 0) {
+    if (snapshot.unresolvedTransactionCount > 0) {
       items.push({
         id: 'unresolved-collected-transactions',
         kind: 'COLLECTED_TRANSACTION',
         severity: 'WARNING',
         title: '미확정 수집 거래',
         description: '전표 확정 전 상태의 수집 거래가 남아 있습니다.',
-        count: snapshot.unresolvedTransactions.length,
+        count: snapshot.unresolvedTransactionCount,
         primaryActionLabel: '수집 거래 처리',
         href: '/transactions',
-        lastOccurredAt:
-          snapshot.unresolvedTransactions[0]?.occurredOn.toISOString() ?? null
+        lastOccurredAt: snapshot.latestUnresolvedAt?.toISOString() ?? null
       });
     }
 
@@ -573,16 +426,31 @@ export class OperationsConsoleService {
   private buildMonthEndSummary(
     snapshot: OperationsSnapshot
   ): OperationsMonthEndSummary {
-    const importStatus = this.buildImportStatus(snapshot);
+    // 업로드 시점에 기간이 정해지지 않은 배치는 업로드 월에만 알린다.
+    const period = snapshot.currentPeriod;
+    const importStatus = this.buildImportStatus({
+      ...snapshot,
+      importBatches: period
+        ? snapshot.importBatches.filter((batch) =>
+            batch.periodId
+              ? batch.periodId === period.id
+              : batch.uploadedAt.getUTCFullYear() === period.year &&
+                batch.uploadedAt.getUTCMonth() + 1 === period.month
+          )
+        : []
+    });
     const blockers: string[] = [];
     const warnings: string[] = [];
-    const remainingPlannedExpenseWon = snapshot.remainingPlanItems.reduce(
-      (sum, item) => sum + fromPrismaMoneyWon(item.plannedAmount),
-      0
+    const remainingPlannedExpenseWon = sumMoneyWon(
+      snapshot.remainingPlanItems
+        .filter((item) => item.ledgerTransactionType.flowKind === 'EXPENSE')
+        .map((item) => fromPrismaMoneyWon(item.plannedAmount))
     );
 
     if (!snapshot.currentPeriod) {
       blockers.push('현재 운영 기간이 없습니다.');
+    } else if (!snapshot.currentPeriod.hasOpeningBalanceSnapshot) {
+      blockers.push('기초 잔액 스냅샷이 없습니다.');
     }
 
     if (snapshot.readinessGaps.length > 0) {
@@ -591,9 +459,9 @@ export class OperationsConsoleService {
       );
     }
 
-    if (snapshot.unresolvedTransactions.length > 0) {
+    if (snapshot.unresolvedTransactionCount > 0) {
       blockers.push(
-        `미확정 수집 거래 ${snapshot.unresolvedTransactions.length}건이 남아 있습니다.`
+        `미확정 수집 거래 ${snapshot.unresolvedTransactionCount}건이 남아 있습니다.`
       );
     }
 
@@ -636,7 +504,7 @@ export class OperationsConsoleService {
       periodStatus: snapshot.currentPeriod?.status ?? null,
       closeReadiness,
       closeReadinessLabel: readCloseReadinessLabel(closeReadiness),
-      unresolvedTransactionCount: snapshot.unresolvedTransactions.length,
+      unresolvedTransactionCount: snapshot.unresolvedTransactionCount,
       failedImportRowCount: importStatus.failedRowCount,
       remainingPlanItemCount: snapshot.remainingPlanItems.length,
       remainingPlannedExpenseWon,
@@ -967,225 +835,4 @@ function dedupeAlerts(alerts: OperationsAlertItem[]): OperationsAlertItem[] {
     seen.add(key);
     return true;
   });
-}
-
-type ExportSourceCollections = {
-  accounts: Array<{ updatedAt?: Date }>;
-  categories: Array<{ updatedAt?: Date }>;
-  accountSubjects: Array<{ updatedAt?: Date }>;
-  ledgerTransactionTypes: Array<{ updatedAt?: Date }>;
-  collectedTransactions: Array<{ occurredOn?: Date; updatedAt?: Date }>;
-  journalEntries: Array<{
-    entryDate?: Date;
-    createdAt?: Date;
-    updatedAt?: Date;
-  }>;
-  financialStatementSnapshots: Array<{ createdAt?: Date; updatedAt?: Date }>;
-};
-
-function _readExportRowCount(
-  scope: OperationsExportScope,
-  sources: ExportSourceCollections
-): number {
-  switch (scope) {
-    case 'REFERENCE_DATA':
-      return (
-        sources.accounts.length +
-        sources.categories.length +
-        sources.accountSubjects.length +
-        sources.ledgerTransactionTypes.length
-      );
-    case 'COLLECTED_TRANSACTIONS':
-      return sources.collectedTransactions.length;
-    case 'JOURNAL_ENTRIES':
-      return sources.journalEntries.length;
-    case 'FINANCIAL_STATEMENTS':
-      return sources.financialStatementSnapshots.length;
-    default:
-      return 0;
-  }
-}
-
-function _readExportSourceDates(
-  scope: OperationsExportScope,
-  sources: ExportSourceCollections
-): Array<Date | undefined> {
-  switch (scope) {
-    case 'REFERENCE_DATA':
-      return [
-        ...sources.accounts.map((item) => item.updatedAt),
-        ...sources.categories.map((item) => item.updatedAt),
-        ...sources.accountSubjects.map((item) => item.updatedAt),
-        ...sources.ledgerTransactionTypes.map((item) => item.updatedAt)
-      ];
-    case 'COLLECTED_TRANSACTIONS':
-      return sources.collectedTransactions.flatMap((item) => [
-        item.occurredOn,
-        item.updatedAt
-      ]);
-    case 'JOURNAL_ENTRIES':
-      return sources.journalEntries.flatMap((item) => [
-        item.entryDate,
-        item.createdAt,
-        item.updatedAt
-      ]);
-    case 'FINANCIAL_STATEMENTS':
-      return sources.financialStatementSnapshots.flatMap((item) => [
-        item.createdAt,
-        item.updatedAt
-      ]);
-    default:
-      return [];
-  }
-}
-
-function _readExportScopeLabel(scope: OperationsExportScope): string {
-  switch (scope) {
-    case 'REFERENCE_DATA':
-      return '기준 데이터';
-    case 'COLLECTED_TRANSACTIONS':
-      return '수집 거래';
-    case 'JOURNAL_ENTRIES':
-      return '전표';
-    case 'FINANCIAL_STATEMENTS':
-      return '재무제표 스냅샷';
-    default:
-      return scope;
-  }
-}
-
-function _readExportScopeDescription(scope: OperationsExportScope): string {
-  switch (scope) {
-    case 'REFERENCE_DATA':
-      return '자금수단, 카테고리, 계정과목, 거래유형을 한 번에 CSV로 반출합니다.';
-    case 'COLLECTED_TRANSACTIONS':
-      return '수집 거래의 상태, 금액, 업로드 연결 정보를 CSV로 반출합니다.';
-    case 'JOURNAL_ENTRIES':
-      return '전표 헤더와 라인을 한 행 단위 CSV로 반출합니다.';
-    case 'FINANCIAL_STATEMENTS':
-      return '생성된 재무제표 스냅샷 payload를 감사용 CSV로 반출합니다.';
-    default:
-      return '운영 데이터를 CSV로 반출합니다.';
-  }
-}
-
-function _readExportScopeCadence(scope: OperationsExportScope): string {
-  switch (scope) {
-    case 'REFERENCE_DATA':
-      return '기준 데이터 변경 후';
-    case 'COLLECTED_TRANSACTIONS':
-    case 'JOURNAL_ENTRIES':
-      return '월 마감 전/후';
-    case 'FINANCIAL_STATEMENTS':
-      return '재무제표 생성 직후';
-    default:
-      return '필요 시';
-  }
-}
-
-function _readScopeRangeLabel(scope: OperationsExportScope): string {
-  switch (scope) {
-    case 'REFERENCE_DATA':
-      return '기준 데이터 전체';
-    default:
-      return '전체 기간';
-  }
-}
-
-function _isExportScope(value: string | null): value is OperationsExportScope {
-  return exportScopes.includes(value as OperationsExportScope);
-}
-
-function _readPeriodRecordLabel(period: ExportPeriodRecord): string {
-  return readPeriodLabel(period.year, period.month);
-}
-
-function readPeriodLabel(year: number, month: number): string {
-  return `${year}-${String(month).padStart(2, '0')}`;
-}
-
-function _normalizeOptionalText(
-  value: string | null | undefined
-): string | null {
-  const normalized = value?.trim();
-  return normalized ? normalized : null;
-}
-
-function _mapOperationalNote(note: OperationalNoteRecord): OperationsNoteItem {
-  return {
-    id: note.id,
-    kind: note.kind,
-    title: note.title,
-    body: note.body,
-    relatedHref: note.relatedHref,
-    periodId: note.periodId,
-    periodLabel: note.period
-      ? readPeriodLabel(note.period.year, note.period.month)
-      : null,
-    authorMembershipId: note.authorMembershipId,
-    createdAt: note.createdAt.toISOString(),
-    updatedAt: note.updatedAt.toISOString()
-  };
-}
-
-function _readLatestIso(values: Array<string | null>): string | null {
-  return (
-    values
-      .flatMap((value) => (value ? [value] : []))
-      .sort((left, right) => right.localeCompare(left))[0] ?? null
-  );
-}
-
-function _readLatestDateValue(
-  values: Array<Date | string | null | undefined>
-): string | null {
-  const latest = values
-    .map((value) => readDateObject(value))
-    .filter((value): value is Date => Boolean(value))
-    .sort((left, right) => right.getTime() - left.getTime())[0];
-
-  return latest?.toISOString() ?? null;
-}
-
-function _readDateValue(value: Date | string | null | undefined): string {
-  return readDateObject(value)?.toISOString() ?? '';
-}
-
-function readDateObject(value: Date | string | null | undefined): Date | null {
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value;
-  }
-
-  if (typeof value === 'string' && value.trim()) {
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? null : date;
-  }
-
-  return null;
-}
-
-function _toCsv(rows: CsvRow[]): string {
-  // 운영 반출 CSV는 Excel에서 한글이 깨지지 않도록 UTF-8 BOM을 붙이고 CRLF로 고정한다.
-  return `\ufeff${rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n')}\r\n`;
-}
-
-function escapeCsvCell(cell: CsvCell): string {
-  const value =
-    cell instanceof Date
-      ? cell.toISOString()
-      : typeof cell === 'string'
-        ? guardCsvFormulaCell(cell)
-        : String(cell ?? '');
-  const escaped = value.replaceAll('"', '""');
-  return /[",\r\n]/.test(escaped) ? `"${escaped}"` : escaped;
-}
-
-function guardCsvFormulaCell(value: string): string {
-  const withoutBom = value.replace(/^\ufeff/, '');
-  // CSV를 스프레드시트에서 열 때 수식으로 실행될 수 있는 셀은 텍스트로 강제한다.
-  if (/^[\t\r\n]/.test(withoutBom) || /^[\s]*[=+\-@]/.test(withoutBom)) {
-    return `'${value}`;
-  }
-
-  return value;
 }

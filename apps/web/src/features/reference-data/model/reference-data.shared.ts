@@ -3,13 +3,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { CategoryItem, FundingAccountItem } from '@personal-erp/contracts';
 import type { FeedbackAlertValue } from '@/shared/ui/feedback-alert';
-import {
-  categoriesManagementQueryKey,
-  categoriesQueryKey,
-  fundingAccountsManagementQueryKey,
-  fundingAccountsQueryKey,
-  referenceDataReadinessQueryKey
-} from '../api/reference-data.api';
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
 
 export type FeedbackState = FeedbackAlertValue;
 
@@ -33,19 +27,7 @@ export type FundingAccountBootstrapTarget = FundingAccountItem | null;
 export type FundingAccountDeleteTarget = FundingAccountItem | null;
 
 export async function invalidateReferenceDataQueries(queryClient: QueryClient) {
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: fundingAccountsQueryKey }),
-    queryClient.invalidateQueries({
-      queryKey: fundingAccountsManagementQueryKey
-    }),
-    queryClient.invalidateQueries({ queryKey: categoriesQueryKey }),
-    queryClient.invalidateQueries({
-      queryKey: categoriesManagementQueryKey
-    }),
-    queryClient.invalidateQueries({
-      queryKey: referenceDataReadinessQueryKey
-    })
-  ]);
+  await invalidateWorkspaceQueries(queryClient, 'referenceData');
 }
 
 export function readFundingAccountTypeLabel(type: string) {

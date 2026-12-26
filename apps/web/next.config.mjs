@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { PHASE_PRODUCTION_BUILD } from 'next/constants.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -161,4 +162,28 @@ const nextConfig = {
   }
 };
 
-export default nextConfig;
+export default function configureNext(phase) {
+  if (phase === PHASE_PRODUCTION_BUILD) {
+    const baseUrl = resolvedPublicEnv.NEXT_PUBLIC_API_BASE_URL?.trim();
+    if (
+      !baseUrl ||
+      !URL.canParse(baseUrl) ||
+      !['http:', 'https:'].includes(new URL(baseUrl).protocol)
+    ) {
+      throw new Error(
+        '[web env] NEXT_PUBLIC_API_BASE_URL must be an absolute HTTP(S) URL at build time.'
+      );
+    }
+    const flag =
+      resolvedPublicEnv.NEXT_PUBLIC_ENABLE_DEMO_FALLBACK?.trim().toLowerCase();
+    if (
+      flag &&
+      !['true', '1', 'yes', 'on', 'false', '0', 'no', 'off'].includes(flag)
+    ) {
+      throw new Error(
+        '[web env] NEXT_PUBLIC_ENABLE_DEMO_FALLBACK must be a boolean value.'
+      );
+    }
+  }
+  return nextConfig;
+}

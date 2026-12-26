@@ -1,3 +1,4 @@
+import { parseDatabaseOptions } from './database-options';
 import {
   CollectedTransactionStatus,
   FundingAccountDirection,
@@ -90,7 +91,9 @@ export async function auditPostingIntegrity(
       where,
       include: {
         ledgerTransactionType: true,
-        account: { select: { id: true, ledgerId: true, type: true, status: true } },
+        account: {
+          select: { id: true, ledgerId: true, type: true, status: true }
+        },
         counterpartyFundingAccount: {
           select: { id: true, ledgerId: true, type: true, status: true }
         }
@@ -288,9 +291,7 @@ function inspectPostingShape(
     });
   }
 
-  if (
-    !COUNTERPARTY_POLICIES.includes(input.policy)
-  ) {
+  if (!COUNTERPARTY_POLICIES.includes(input.policy)) {
     if (input.counterparty) {
       findings.push({
         ...base,
@@ -373,28 +374,27 @@ function inspectPostingShape(
   }
 }
 
-function readFlagValue(name: string) {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
 async function main() {
+  const { ledgerId, reportPath, failOnFindings } =
+    parseDatabaseOptions('posting');
   const prisma = new PrismaClient();
   try {
-    const report = await auditPostingIntegrity(
-      prisma,
-      readFlagValue('--ledger-id')
-    );
+    if (
+      ledgerId &&
+      !(await prisma.ledger.findUnique({
+        where: { id: ledgerId },
+        select: { id: true }
+      }))
+    ) {
+      throw new Error('지정한 장부를 찾을 수 없습니다.');
+    }
+    const report = await auditPostingIntegrity(prisma, ledgerId);
     const output = `${JSON.stringify(report, null, 2)}\n`;
-    const reportPath = readFlagValue('--report');
     if (reportPath) {
       await writeFile(reportPath, output, 'utf8');
     }
     process.stdout.write(output);
-    if (
-      process.argv.includes('--fail-on-findings') &&
-      report.findings.length > 0
-    ) {
+    if (failOnFindings && report.findings.length > 0) {
       process.exitCode = 2;
     }
   } finally {

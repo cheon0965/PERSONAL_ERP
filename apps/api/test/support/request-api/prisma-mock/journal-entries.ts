@@ -1,9 +1,20 @@
-import { AuditActorType } from '@prisma/client';
+import { AuditActorType, type JournalEntryStatus } from '@prisma/client';
 import type { RequestPrismaMockContext } from './shared';
 
 type JournalEntryInclude = Parameters<
   RequestPrismaMockContext['projectJournalEntry']
 >[1];
+
+type JournalStatusFilter = JournalEntryStatus | { in?: JournalEntryStatus[] };
+
+function matchesJournalStatus(
+  status: JournalEntryStatus,
+  filter?: JournalStatusFilter
+) {
+  return typeof filter === 'string'
+    ? status === filter
+    : (filter?.in?.includes(status) ?? true);
+}
 
 export function createJournalEntriesPrismaMock(
   context: RequestPrismaMockContext
@@ -78,7 +89,12 @@ export function createJournalEntriesPrismaMock(
         });
       },
       findMany: async (args: {
-        where?: { tenantId?: string; ledgerId?: string; periodId?: string };
+        where?: {
+          tenantId?: string;
+          ledgerId?: string;
+          periodId?: string;
+          status?: JournalStatusFilter;
+        };
         include?: JournalEntryInclude;
         orderBy?: Array<{
           entryDate?: 'asc' | 'desc';
@@ -94,7 +110,12 @@ export function createJournalEntriesPrismaMock(
           const matchesPeriod =
             !args.where?.periodId || candidate.periodId === args.where.periodId;
 
-          return matchesTenant && matchesLedger && matchesPeriod;
+          return (
+            matchesTenant &&
+            matchesLedger &&
+            matchesPeriod &&
+            matchesJournalStatus(candidate.status, args.where?.status)
+          );
         });
 
         items = [...items].sort((left, right) => {
@@ -254,13 +275,7 @@ export function createJournalEntriesPrismaMock(
           id?: string;
           tenantId?: string;
           ledgerId?: string;
-          status?:
-            | 'POSTED'
-            | 'REVERSED'
-            | 'SUPERSEDED'
-            | {
-                in?: Array<'POSTED' | 'REVERSED' | 'SUPERSEDED'>;
-              };
+          status?: JournalStatusFilter;
         };
         data: {
           status?: 'POSTED' | 'REVERSED' | 'SUPERSEDED';
@@ -277,13 +292,10 @@ export function createJournalEntriesPrismaMock(
             !args.where?.tenantId || candidate.tenantId === args.where.tenantId;
           const matchesLedger =
             !args.where?.ledgerId || candidate.ledgerId === args.where.ledgerId;
-          const matchesStatus =
-            args.where?.status === undefined
-              ? true
-              : typeof args.where.status === 'string'
-                ? candidate.status === args.where.status
-                : !args.where.status.in ||
-                  args.where.status.in.includes(candidate.status);
+          const matchesStatus = matchesJournalStatus(
+            candidate.status,
+            args.where?.status
+          );
 
           if (!(matchesId && matchesTenant && matchesLedger && matchesStatus)) {
             return;
@@ -357,13 +369,14 @@ export function createJournalEntriesPrismaMock(
             tenantId?: string;
             ledgerId?: string;
             periodId?: string;
-            status?: 'POSTED' | 'REVERSED' | 'SUPERSEDED';
+            status?: JournalStatusFilter;
           };
         };
         select?: {
           id?: boolean;
         };
         include?: {
+          journalEntry?: { select?: { sourceKind?: boolean } };
           accountSubject?: {
             select?: {
               id?: boolean;
@@ -374,6 +387,7 @@ export function createJournalEntriesPrismaMock(
           };
           fundingAccount?: {
             select?: {
+              type?: boolean;
               id?: boolean;
               name?: boolean;
             };
@@ -391,9 +405,10 @@ export function createJournalEntriesPrismaMock(
           const matchesPeriod =
             !args.where?.journalEntry?.periodId ||
             candidate.periodId === args.where.journalEntry.periodId;
-          const matchesStatus =
-            !args.where?.journalEntry?.status ||
-            candidate.status === args.where.journalEntry.status;
+          const matchesStatus = matchesJournalStatus(
+            candidate.status,
+            args.where?.journalEntry?.status
+          );
 
           return (
             matchesTenant && matchesLedger && matchesPeriod && matchesStatus
@@ -409,6 +424,10 @@ export function createJournalEntriesPrismaMock(
 
             return {
               ...line,
+              journalEntryId: entry.id,
+              ...(args.include?.journalEntry
+                ? { journalEntry: { sourceKind: entry.sourceKind } }
+                : {}),
               ...(args.include?.accountSubject
                 ? {
                     accountSubject: {
@@ -435,6 +454,9 @@ export function createJournalEntriesPrismaMock(
                       ? {
                           ...(args.include.fundingAccount.select?.id
                             ? { id: fundingAccount.id }
+                            : {}),
+                          ...(args.include.fundingAccount.select?.type
+                            ? { type: fundingAccount.type }
                             : {}),
                           ...(args.include.fundingAccount.select?.name
                             ? { name: fundingAccount.name }

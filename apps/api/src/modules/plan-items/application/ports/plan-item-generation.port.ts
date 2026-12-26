@@ -22,6 +22,7 @@ export type PlanItemGenerationPeriod = {
 export type PlanItemGenerationRecurringRule = {
   id: string;
   accountId: string;
+  account: { type: 'BANK' | 'CASH' | 'CARD' };
   counterpartyFundingAccountId: string | null;
   fundingAccountDirection: FundingAccountDirectionValue | null;
   categoryId: string | null;

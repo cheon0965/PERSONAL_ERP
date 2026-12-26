@@ -9,6 +9,15 @@ import type { PrismaMoneyLike } from '../../../../common/money/prisma-money';
 import { fromPrismaMoneyWon } from '../../../../common/money/prisma-money';
 import { OperationalAuditPublisher } from '../../../../common/infrastructure/operational/operational-audit-publisher.service';
 import { publishPeriodStatusHistoryAudit } from '../../../../common/infrastructure/operational/period-status-history-audit';
+import { conflictError } from '../../../../common/application/errors/app-error';
+import {
+  lockAccountingPeriod,
+  assertLockedClosingSnapshot
+} from '../../../accounting-periods/public';
+import {
+  removeUnusedCarryForward,
+  readTargetUsageCounts
+} from './carry-forward-target';
 import { PrismaService } from '../../../../common/prisma/prisma.service';
 import type {
   CarryForwardGenerationContext,
@@ -125,14 +134,17 @@ export class PrismaCarryForwardGenerationAdapter implements CarryForwardGenerati
       })
     ]);
 
-    const targetOperationalUsageCount = existingTargetPeriod
-      ? await readTargetOperationalUsageCount(
-          this.prisma,
+    const targetUsageCounts: Record<string, number> = existingTargetPeriod
+      ? await readTargetUsageCounts(this.prisma, {
           tenantId,
           ledgerId,
-          existingTargetPeriod.id
-        )
-      : 0;
+          targetPeriodId: existingTargetPeriod.id
+        })
+      : {};
+    const targetOperationalUsageCount = Object.values(targetUsageCounts).reduce(
+      (sum, count) => sum + count,
+      0
+    );
 
     return {
       sourcePeriod,
@@ -168,8 +180,70 @@ export class PrismaCarryForwardGenerationAdapter implements CarryForwardGenerati
     input: Parameters<CarryForwardGenerationPort['createCarryForward']>[0]
   ): Promise<void> {
     const createdStatusHistory = await this.prisma.$transaction(async (tx) => {
-      // 다음 월 기간이 없으면 OPEN 상태로 만들고, 이미 있으면 그 기간에 오프닝 스냅샷만 붙인다.
-      // 잠김/오프닝 존재 여부는 유스케이스에서 먼저 보호한다.
+      // 재오픈·마감과의 경합을 방지하고, 검증했던 스냅샷인지 쓰기 직전에 확인한다.
+      const source = { ...input, periodId: input.sourcePeriod.id };
+      await lockAccountingPeriod(tx, source);
+      if (input.existingTargetPeriod) {
+        await lockAccountingPeriod(tx, {
+          ...input,
+          periodId: input.existingTargetPeriod.id
+        });
+      }
+      await assertLockedClosingSnapshot(tx, source);
+      // 두 요청이 서로 다른 시점에 읽은 대상 월의 부재를 신뢰하지 않는다.
+      if (
+        !input.existingTargetPeriod &&
+        (await tx.accountingPeriod.findFirst({
+          where: {
+            tenantId: input.tenantId,
+            ledgerId: input.ledgerId,
+            year: input.nextYear,
+            month: input.nextMonth
+          },
+          select: { id: true }
+        }))
+      ) {
+        throw conflictError(
+          '다음 운영 기간이 이미 생성되었습니다. 목록을 새로고침해 주세요.'
+        );
+      }
+      if (input.existingTargetPeriod) {
+        const target = {
+          tenantId: input.tenantId,
+          ledgerId: input.ledgerId,
+          targetPeriodId: input.existingTargetPeriod.id
+        };
+        if (input.replaceRecordId) {
+          await removeUnusedCarryForward(tx, {
+            ...target,
+            fromPeriodId: input.sourcePeriod.id,
+            recordId: input.replaceRecordId
+          });
+        } else {
+          const current = await tx.accountingPeriod.findFirst({
+            where: {
+              id: target.targetPeriodId,
+              tenantId: input.tenantId,
+              ledgerId: input.ledgerId
+            },
+            select: {
+              status: true,
+              openingBalanceSnapshot: { select: { id: true } }
+            }
+          });
+          const usage = await readTargetUsageCounts(tx, target);
+          if (
+            current?.status !== 'OPEN' ||
+            current.openingBalanceSnapshot ||
+            Object.values(usage).some((count) => count > 0)
+          ) {
+            throw conflictError(
+              '다음 운영 기간에 이미 자료가 있어 차기 이월을 생성할 수 없습니다.'
+            );
+          }
+        }
+      }
+
       const targetPeriod =
         input.existingTargetPeriod ??
         (await tx.accountingPeriod.create({
@@ -247,31 +321,4 @@ export class PrismaCarryForwardGenerationAdapter implements CarryForwardGenerati
       );
     }
   }
-}
-
-async function readTargetOperationalUsageCount(
-  prisma: PrismaService,
-  tenantId: string,
-  ledgerId: string,
-  periodId: string
-) {
-  const [transactions, imports, journals, statements, closingSnapshot] =
-    await Promise.all([
-      prisma.collectedTransaction.count({
-        where: { tenantId, ledgerId, periodId }
-      }),
-      prisma.importBatch.count({ where: { tenantId, ledgerId, periodId } }),
-      prisma.journalEntry.count({ where: { tenantId, ledgerId, periodId } }),
-      prisma.financialStatementSnapshot.count({
-        where: { tenantId, ledgerId, periodId }
-      }),
-      prisma.closingSnapshot.findUnique({
-        where: { periodId },
-        select: { id: true }
-      })
-    ]);
-
-  return (
-    transactions + imports + journals + statements + (closingSnapshot ? 1 : 0)
-  );
 }

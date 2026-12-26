@@ -18,6 +18,12 @@ export {
 export {
   aggregateClosingSnapshotLines,
   assertClosingSnapshotIntegrity,
+  buildCarryForwardLines,
   summarizeClosingSnapshot
 } from './domain/closing-snapshot.policy';
 export type { AggregatedClosingSnapshotLine } from './domain/closing-snapshot.policy';
+export {
+  lockAccountingPeriod,
+  lockCollectingPeriod,
+  assertLockedClosingSnapshot
+} from './infrastructure/prisma/lock-accounting-period';

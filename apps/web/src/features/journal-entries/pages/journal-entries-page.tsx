@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import * as React from 'react';
 import type { Route } from 'next';
 import Link from 'next/link';
@@ -31,6 +32,7 @@ import {
   JournalEntryAdjustmentDialog,
   type JournalEntryAdjustmentMode
 } from '../components/journal-entry-adjustment-dialog';
+import { readJournalAdjustmentEligibility } from '../model/journal-entry-adjustment-eligibility';
 import {
   buildJournalEntryColumns,
   JournalEntriesWorkspace,
@@ -129,8 +131,11 @@ export function JournalEntriesPage({
 
     return layout === 'detail' ? null : (entries[0] ?? null);
   }, [entries, highlightedEntryId, layout]);
-  const selectedEntryCanAdjust =
-    selectedEntry?.status === 'POSTED' && Boolean(adjustmentPeriod);
+  const { canManage } = useWorkspaceAccess();
+  const { canReverse, canCorrect } = readJournalAdjustmentEligibility(
+    selectedEntry,
+    canManage ? adjustmentPeriod : null
+  );
   const isDetailLayout = layout === 'detail';
   const isSplitLayout = layout === 'split';
   const pageTitle = isDetailLayout
@@ -193,14 +198,14 @@ export function JournalEntriesPage({
           ]}
           primaryActionLabel="정정 전표 생성"
           primaryActionOnClick={() => {
-            if (!selectedEntry) {
+            if (!selectedEntry || !canCorrect) {
               return;
             }
 
             setFeedback(null);
             setSelectedAdjustment({ mode: 'correct', entry: selectedEntry });
           }}
-          primaryActionDisabled={!selectedEntryCanAdjust}
+          primaryActionDisabled={!canCorrect}
           secondaryActionLabel="반전 전표 생성"
           secondaryActionOnClick={() => {
             if (!selectedEntry) {
@@ -210,7 +215,7 @@ export function JournalEntriesPage({
             setFeedback(null);
             setSelectedAdjustment({ mode: 'reverse', entry: selectedEntry });
           }}
-          secondaryActionDisabled={!selectedEntryCanAdjust}
+          secondaryActionDisabled={!canReverse}
         />
 
         <FeedbackAlert feedback={feedback} />
@@ -238,8 +243,8 @@ export function JournalEntriesPage({
             {currentPeriod && currentPeriod.id !== adjustmentPeriod.id
               ? `현재 운영 기준 월은 ${currentPeriod.monthLabel}이고, 조정 전표 기본 입력 월은 ${adjustmentPeriod.monthLabel}입니다.`
               : `조정 전표 기본 입력 월은 ${adjustmentPeriod.monthLabel}입니다.`}{' '}
-            반전/정정 전표는 최신 전표 입력 가능월의 일자로만 생성할 수
-            있습니다.
+            정정은 원전표와 같은 운영 월에만 가능합니다. 이전 월의 전표는 반전
+            전표로 취소할 수 있습니다.
           </Alert>
         ) : (
           <Alert
@@ -394,7 +399,7 @@ function buildJournalEntriesHelpContext(isDetailLayout: boolean) {
           title: '이 화면에서 진행할 일',
           items: [
             '선택한 전표의 차변과 대변 라인이 의도한 계정과목과 자금수단으로 잡혔는지 확인합니다.',
-            '취소가 필요하면 반전 전표를, 금액이나 분류 수정이 필요하면 정정 전표를 생성합니다.',
+            '원전표와 같은 운영 월에는 정정 전표로 금액이나 분류를 수정할 수 있습니다. 이전 월의 전표를 취소할 때는 반전 전표를 사용합니다.',
             '조정 전표가 생기면 원본과 후속 전표 연결이 의도대로 이어졌는지 함께 확인합니다.'
           ]
         },
@@ -451,6 +456,7 @@ function buildJournalEntriesHelpContext(isDetailLayout: boolean) {
         title: '문제가 있을 때 확인',
         items: [
           '반전/정정 버튼은 현재 열린 운영 기간이 있어야 사용할 수 있습니다.',
+          '정정 버튼은 원전표의 운영 월과 입력 가능한 운영 월이 같을 때만 활성화됩니다.',
           'POSTED 상태 전표만 추가 조정 대상으로 봅니다.',
           '아직 전표가 없다면 수집 거래 또는 계획 항목 화면에서 전표 준비 거래를 먼저 확정합니다.'
         ]

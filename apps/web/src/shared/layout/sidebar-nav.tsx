@@ -55,11 +55,10 @@ export function SidebarNav({
   const workspaceRole = user?.currentWorkspace?.membership.role ?? null;
   const canReadWorkspaceAdminMenu =
     workspaceRole === 'OWNER' || workspaceRole === 'MANAGER';
-  const shouldLoadWorkspaceNavigation = !isSystemAdmin || hasWorkspaceContext;
   const navigationQuery = useQuery({
     queryKey: workspaceNavigationQueryKey,
     queryFn: getWorkspaceNavigationTree,
-    enabled: shouldLoadWorkspaceNavigation
+    enabled: hasWorkspaceContext
   });
   const platformItems = isSystemAdmin
     ? buildSystemAdminNavigationItems({
@@ -67,7 +66,7 @@ export function SidebarNav({
         canReadPolicy: canReadWorkspaceAdminMenu
       })
     : EMPTY_NAVIGATION_ITEMS;
-  const workspaceItems = shouldLoadWorkspaceNavigation
+  const workspaceItems = hasWorkspaceContext
     ? (navigationQuery.data?.items ?? EMPTY_NAVIGATION_ITEMS)
     : EMPTY_NAVIGATION_ITEMS;
   const items = isSystemAdmin

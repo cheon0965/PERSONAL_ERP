@@ -1,5 +1,7 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
+
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -9,7 +11,7 @@ import { Button, Grid, Stack, TextField, Typography } from '@mui/material';
 import type { AccountingPeriodItem } from '@personal-erp/contracts';
 import { buildErrorFeedback } from '@/shared/api/fetch-json';
 import { useDomainHelp } from '@/shared/lib/use-domain-help';
-import { useAuthSession } from '@/shared/auth/auth-provider';
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import { useAppNotification } from '@/shared/providers/notification-provider';
 import {
   FeedbackAlert,
@@ -56,7 +58,7 @@ export function FinancialStatementsPage({
   const queryClient = useQueryClient();
   const router = useRouter();
   const { notifySuccess } = useAppNotification();
-  const { user } = useAuthSession();
+  const { canManage: canGenerate } = useWorkspaceAccess();
   const [feedback, setFeedback] = React.useState<FeedbackAlertValue>(null);
   const periodsQuery = useQuery({
     queryKey: accountingPeriodsQueryKey,
@@ -113,16 +115,9 @@ export function FinancialStatementsPage({
         },
         buildFinancialStatementsFallbackView(period)
       ),
-    onSuccess: async (result) => {
-      await queryClient.invalidateQueries({
-        queryKey: financialStatementsQueryKey(result.period.id)
-      });
-    }
+    onSuccess: () => invalidateWorkspaceQueries(queryClient, 'periods')
   });
 
-  const membershipRole = user?.currentWorkspace?.membership.role ?? null;
-  const canGenerate =
-    membershipRole === 'OWNER' || membershipRole === 'MANAGER';
   const view = statementsQuery.data;
   const hasStatements = Boolean(view && view.snapshots.length > 0);
   const detailHref = selectedPeriod

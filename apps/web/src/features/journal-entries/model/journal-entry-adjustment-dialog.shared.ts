@@ -1,3 +1,4 @@
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
 import type { QueryClient } from '@tanstack/react-query';
 import type {
   AccountingPeriodItem,
@@ -6,11 +7,8 @@ import type {
   JournalEntryItem
 } from '@personal-erp/contracts';
 import type { FieldErrors } from 'react-hook-form';
-import { currentAccountingPeriodQueryKey } from '@/features/accounting-periods/api/accounting-periods.api';
 import { isDateWithinAccountingPeriod } from '@/features/accounting-periods/model/accounting-period-selection';
-import { collectedTransactionsQueryKey } from '@/features/transactions/api/transactions.api';
 import { getTodayDateInputValue } from '@/shared/lib/date-input';
-import { journalEntriesQueryKey } from '../api/journal-entries.api';
 import type {
   CorrectJournalEntryFormInput,
   CorrectionLineInput,
@@ -18,15 +16,7 @@ import type {
 } from './journal-entry-adjustment-dialog.types';
 
 export async function invalidateAdjustmentQueries(queryClient: QueryClient) {
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: journalEntriesQueryKey }),
-    queryClient.invalidateQueries({ queryKey: collectedTransactionsQueryKey }),
-    queryClient.invalidateQueries({
-      queryKey: currentAccountingPeriodQueryKey
-    }),
-    queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] }),
-    queryClient.invalidateQueries({ queryKey: ['forecast'] })
-  ]);
+  await invalidateWorkspaceQueries(queryClient, 'journal');
 }
 
 export function buildReverseDefaultValues(

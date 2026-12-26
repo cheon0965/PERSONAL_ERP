@@ -1,5 +1,6 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
@@ -16,7 +17,6 @@ import {
   currentAccountingPeriodQueryKey,
   getCurrentAccountingPeriod
 } from '@/features/accounting-periods/api/accounting-periods.api';
-import { liabilitiesQueryKey } from '@/features/liabilities/liabilities.api';
 import {
   categoriesQueryKey,
   fundingAccountsQueryKey,
@@ -25,7 +25,6 @@ import {
   getReferenceDataReadiness,
   referenceDataReadinessQueryKey
 } from '@/features/reference-data/api/reference-data.api';
-import { collectedTransactionsQueryKey } from '@/features/transactions/api/transactions.api';
 import { buildErrorFeedback } from '@/shared/api/fetch-json';
 import { useDomainHelp } from '@/shared/lib/use-domain-help';
 import { useAppNotification } from '@/shared/providers/notification-provider';
@@ -116,7 +115,8 @@ export function useImportsPage(
 ) {
   const queryClient = useQueryClient();
   const { notifySuccess } = useAppNotification();
-  const hasPinnedSelectedBatch = initialSelectedBatchId != null;
+  const hasPinnedSelectedBatch =
+    mode === 'detail' || initialSelectedBatchId != null;
   const [feedback, setFeedback] = React.useState<FeedbackState>(null);
   const [uploadFeedback, setUploadFeedback] =
     React.useState<FeedbackState>(null);
@@ -183,13 +183,15 @@ export function useImportsPage(
     () => importBatchesQuery.data ?? [],
     [importBatchesQuery.data]
   );
+  // 상세 URL이 만료되거나 변경되어도 다른 배치에 등록·취소·삭제가 적용되면 안 됩니다.
+  const requestedBatchId = hasPinnedSelectedBatch
+    ? initialSelectedBatchId
+    : selectedBatchId;
   const selectedBatch = React.useMemo(
     () =>
-      // 배치가 URL에서 고정되지 않은 일반 목록 화면은 첫 배치를 기본 선택해 빈 상세 화면을 줄입니다.
-      batches.find((candidate) => candidate.id === selectedBatchId) ??
-      batches[0] ??
-      null,
-    [batches, selectedBatchId]
+      batches.find((candidate) => candidate.id === requestedBatchId) ??
+      (hasPinnedSelectedBatch ? null : (batches[0] ?? null)),
+    [batches, hasPinnedSelectedBatch, requestedBatchId]
   );
   const currentPeriod = currentPeriodQuery.data ?? null;
   const selectedBatchRows = React.useMemo<ImportedRowTableItem[]>(
@@ -220,7 +222,6 @@ export function useImportsPage(
   const selectedRow = React.useMemo(
     () =>
       selectedBatchRows.find((candidate) => candidate.id === selectedRowId) ??
-      selectedBatchRows[0] ??
       null,
     [selectedBatchRows, selectedRowId]
   );
@@ -257,10 +258,18 @@ export function useImportsPage(
     () => selectedRows.filter((row) => isImportedRowCollectable(row)),
     [selectedRows]
   );
-  const bulkFundingAccountId =
-    selectedBatch?.fundingAccountId ??
-    normalizedCollectRequest.fundingAccountId ??
-    '';
+  const bulkFundingAccounts = React.useMemo(
+    () =>
+      selectedBatch && !selectedBatch.fundingAccountId
+        ? filterFundingAccountsForImportSource(
+            (fundingAccountsQuery.data ?? []).filter(
+              (account) => account.status === 'ACTIVE'
+            ),
+            selectedBatch.sourceKind
+          )
+        : [],
+    [fundingAccountsQuery.data, selectedBatch]
+  );
   const activeBulkCollectJobQuery = useQuery({
     queryKey: [
       ...importBatchesQueryKey,
@@ -318,7 +327,11 @@ export function useImportsPage(
   }, [batches, hasPinnedSelectedBatch, selectedBatch, selectedBatchId]);
 
   React.useEffect(() => {
-    if (!selectedRow && selectedRowId !== null) {
+    if (
+      selectedRowId !== null &&
+      (!selectedRow || !isImportedRowCollectable(selectedRow))
+    ) {
+      setCollectDrawerOpen(false);
       setSelectedRowId(null);
     }
   }, [selectedRow, selectedRowId]);
@@ -372,23 +385,9 @@ export function useImportsPage(
         message: buildBulkCollectFeedbackMessage(bulkCollectJob)
       });
     }
-    setSelectedRowId(null);
-    setSelectedRowIds([]);
+    // 작업 중 새로 선택한 행은 유지하고, 갱신된 배치에서 등록이 끝난 행만 선택 해제합니다.
     // 완료된 작업 결과가 화면 전반에 영향을 주므로 배치, 수집 거래, 활성 작업 캐시를 동시에 새로고침합니다.
-    void Promise.all([
-      queryClient.invalidateQueries({ queryKey: importBatchesQueryKey }),
-      queryClient.invalidateQueries({
-        queryKey: collectedTransactionsQueryKey
-      }),
-      queryClient.invalidateQueries({
-        queryKey: [
-          ...importBatchesQueryKey,
-          selectedBatch?.id ?? 'none',
-          'collection-jobs',
-          'active'
-        ]
-      })
-    ]);
+    void invalidateWorkspaceQueries(queryClient, 'transactions');
   }, [
     bulkCollectJob,
     notifiedBulkCollectJobId,
@@ -553,7 +552,7 @@ export function useImportsPage(
       setSelectedBatchId(created.id);
       setSelectedRowId(null);
       setSelectedRowIds([]);
-      await queryClient.invalidateQueries({ queryKey: importBatchesQueryKey });
+      await invalidateWorkspaceQueries(queryClient, 'imports');
     },
     onError: (error) => {
       setUploadFeedback(
@@ -618,12 +617,7 @@ export function useImportsPage(
       notifySuccess(buildCollectSuccessMessage(created));
       setCollectDrawerOpen(false);
       setSelectedRowId(null);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: importBatchesQueryKey }),
-        queryClient.invalidateQueries({
-          queryKey: collectedTransactionsQueryKey
-        })
-      ]);
+      await invalidateWorkspaceQueries(queryClient, 'transactions');
     },
     onError: (error) => {
       setCollectFeedback(
@@ -704,7 +698,7 @@ export function useImportsPage(
       setSelectedBatchId(null);
       setSelectedRowId(null);
       setSelectedRowIds([]);
-      await queryClient.invalidateQueries({ queryKey: importBatchesQueryKey });
+      await invalidateWorkspaceQueries(queryClient, 'imports');
     },
     onError: (error) => {
       setFeedback(
@@ -722,14 +716,7 @@ export function useImportsPage(
       setCollectDrawerOpen(false);
       setSelectedRowId(null);
       setSelectedRowIds([]);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: importBatchesQueryKey }),
-        queryClient.invalidateQueries({
-          queryKey: collectedTransactionsQueryKey
-        }),
-        queryClient.invalidateQueries({ queryKey: ['plan-items'] }),
-        queryClient.invalidateQueries({ queryKey: liabilitiesQueryKey })
-      ]);
+      await invalidateWorkspaceQueries(queryClient, 'transactions');
     },
     onError: (error) => {
       setFeedback(
@@ -820,7 +807,7 @@ export function useImportsPage(
   }
 
   async function submitCollect() {
-    if (!selectedBatch || !selectedRow) {
+    if (!selectedBatch || !selectedRow || !selectedRowCanCollect) {
       return;
     }
 
@@ -860,7 +847,7 @@ export function useImportsPage(
     }
   }
 
-  async function submitBulkCollect(rowIds?: string[]) {
+  async function submitBulkCollect(rowIds: string[], fundingAccountId: string) {
     if (!selectedBatch) {
       return;
     }
@@ -873,33 +860,27 @@ export function useImportsPage(
       return;
     }
 
-    if (!bulkFundingAccountId.trim()) {
+    const bulkFundingAccountId =
+      selectedBatch.fundingAccountId ??
+      bulkFundingAccounts.find((account) => account.id === fundingAccountId)
+        ?.id;
+    if (!bulkFundingAccountId?.trim()) {
       setFeedback({
         severity: 'error',
-        message:
-          '배치에 연결된 계좌/카드가 없어 일괄 등록할 수 없습니다. 먼저 배치 연결 계좌를 확인해 주세요.'
+        message: '일괄 등록에 사용할 자금수단을 선택해 주세요.'
       });
       return;
     }
 
-    const explicitRows = rowIds
-      ? selectedBatchRows.filter((row) => rowIds.includes(row.id))
-      : null;
-    const hasSelection = explicitRows
-      ? explicitRows.length > 0
-      : selectedRows.length > 0;
-    const targetRows = explicitRows
-      ? explicitRows.filter((row) => isImportedRowCollectable(row))
-      : hasSelection
-        ? selectedCollectableRows
-        : collectableRows;
+    const requestedIds = new Set(rowIds);
+    const targetRows = collectableRows.filter((row) =>
+      requestedIds.has(row.id)
+    );
 
     if (targetRows.length === 0) {
       setFeedback({
         severity: 'error',
-        message: hasSelection
-          ? '선택한 행 중 바로 등록할 수 있는 행이 없습니다.'
-          : '바로 등록할 수 있는 행이 없습니다.'
+        message: '선택한 행 중 바로 등록할 수 있는 행이 없습니다.'
       });
       return;
     }
@@ -1012,6 +993,7 @@ export function useImportsPage(
   return {
     batches,
     bulkCollectForm,
+    bulkFundingAccounts,
     canSubmitCollect:
       Boolean(selectedBatch) &&
       selectedRowCanCollect &&

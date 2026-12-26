@@ -37,6 +37,7 @@
 
 ### 제품 현재 상태
 
+- [2026-12-26 ERP 전수점검 보고서](./ERP_REVIEW_2026-12-26.md)에서 영역별 업무 적합성, 거래 대조 결과와 적용 전 확인 사항을 확인합니다.
 - `PORTFOLIO_PROJECT_BRIEF.md`: 포트폴리오용 프로젝트 요약, 핵심 도메인, 아키텍처 판단, 검증 증거 압축본
 - `portfolio-ppt/README.md`: 제출용 PPT 산출물, 발표자 노트, 화면 캡처 교체 기준
 - `PORTFOLIO_PPT_DRAFT.md`: 별도 포트폴리오 PPT 제작 설계서와 슬라이드 구성 이력

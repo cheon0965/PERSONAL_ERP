@@ -4,6 +4,14 @@ import {
   Injectable,
   NotFoundException
 } from '@nestjs/common';
+import type {
+  TenantMembershipRole,
+  TenantMembershipStatus
+} from '@prisma/client';
+import {
+  assertAnotherActiveOwner,
+  lockOwnerPolicy
+} from './active-owner.policy';
 import type { InviteTenantMemberRequest } from '@personal-erp/contracts';
 import { createHash, randomBytes } from 'node:crypto';
 import type { RequiredWorkspaceContext } from '../../../../common/auth/required-workspace.util';
@@ -16,54 +24,38 @@ const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export class AdminMemberCommandSupportService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async findMembershipInWorkspace(
+  async changeMembership(
     workspace: RequiredWorkspaceContext,
-    membershipId: string
+    membershipId: string,
+    data: { role?: TenantMembershipRole; status?: TenantMembershipStatus }
   ) {
-    const membership = await this.prisma.tenantMembership.findFirst({
-      where: {
-        id: membershipId,
-        tenantId: workspace.tenantId
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            email: true,
-            name: true,
-            emailVerifiedAt: true
+    return this.prisma.$transaction(async (tx) => {
+      await lockOwnerPolicy(tx, workspace.tenantId);
+      const membership = await tx.tenantMembership.findFirst({
+        where: { id: membershipId, tenantId: workspace.tenantId }
+      });
+      if (!membership) {
+        throw new NotFoundException('Workspace member not found');
+      }
+      if (
+        membership.role === 'OWNER' &&
+        membership.status === 'ACTIVE' &&
+        ((data.role && data.role !== 'OWNER') ||
+          (data.status && data.status !== 'ACTIVE'))
+      ) {
+        await assertAnotherActiveOwner(tx, workspace.tenantId, membershipId);
+      }
+      const updated = await tx.tenantMembership.update({
+        where: { id: membershipId },
+        data,
+        include: {
+          user: {
+            select: { id: true, email: true, name: true, emailVerifiedAt: true }
           }
         }
-      }
+      });
+      return { membership, updated };
     });
-
-    if (!membership) {
-      throw new NotFoundException('Workspace member not found');
-    }
-
-    return membership;
-  }
-
-  async assertAnotherActiveOwner(
-    workspace: RequiredWorkspaceContext,
-    targetMembershipId: string
-  ): Promise<void> {
-    const activeOwnerCount = await this.prisma.tenantMembership.count({
-      where: {
-        tenantId: workspace.tenantId,
-        role: 'OWNER',
-        status: 'ACTIVE',
-        id: {
-          not: targetMembershipId
-        }
-      }
-    });
-
-    if (activeOwnerCount < 1) {
-      throw new BadRequestException(
-        '최소 1명의 활성 소유자가 남아 있어야 합니다.'
-      );
-    }
   }
 
   async assertNoBlockingMembership(

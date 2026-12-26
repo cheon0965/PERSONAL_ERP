@@ -24,7 +24,7 @@
 - 대상 브랜치가 기준 커밋과 일치하는지 확인합니다.
 - `npm run check:quick`가 통과하는지 확인합니다.
 - 배포 직전 기준으로 `npm run build`가 통과하는지 확인합니다.
-- Web 라우트, 인증 복원, Next.js 빌드 경로를 건드렸다면 `npm run test:e2e:smoke:build:browser`도 통과하는지 확인합니다.
+- Web 라우트나 인증 복원을 바꾸면 `npm run test:e2e:smoke:build:browser`로 대표 경로를 확인합니다. CI와 동일한 전체 브라우저 검증은 `npm run test:e2e:build:browser`를 사용합니다.
 - DB 스키마 변경이 포함되면 마이그레이션 파일이 함께 있는지 확인합니다.
 - `NEXT_PUBLIC_ENABLE_DEMO_FALLBACK=false`인지 확인합니다.
 - `APP_ORIGIN`과 `NEXT_PUBLIC_API_BASE_URL` 조합이 실제 도메인과 맞는지 확인합니다.
@@ -49,10 +49,10 @@
 - `PASSWORD_RESET_TTL` (비밀번호 재설정 링크 만료 기준)
 - `DATABASE_URL`
 - `DEMO_EMAIL`
-- `DEMO_RESET_SCHEDULE_ENABLED`
-- `INITIAL_ADMIN_EMAIL`
-- `INITIAL_ADMIN_NAME`
-- `INITIAL_ADMIN_PASSWORD`
+- `DEMO_RESET_SCHEDULE_ENABLED` (데모 초기화가 필요 없는 환경은 `false`)
+- `LOG_RETENTION_SCHEDULE_ENABLED`, `WORKSPACE_AUDIT_LOG_RETENTION_DAYS`, `SECURITY_THREAT_LOG_RETENTION_DAYS`
+- `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD` (데모 시드로 전역 관리자 계정을 설정할 때만 함께 지정하며, 데모 계정과 다른 이메일 사용)
+- `INITIAL_ADMIN_NAME` (선택)
 - `MAIL_PROVIDER` (console 또는 gmail-api)
 - `MAIL_FROM_EMAIL`
 - `MAIL_FROM_NAME`
@@ -71,23 +71,23 @@
 ### 일반 프로세스 배포
 
 1. SECRET 경로와 실제 `api.env`, `web.env` 값을 다시 확인합니다.
-2. `npm install`로 의존성을 맞춥니다.
-3. `npm run check:quick`를 실행합니다.
+2. `npm ci`로 잠금 파일에 맞춰 의존성을 설치하고 `npm run db:generate`로 Prisma Client를 생성합니다.
+3. `npm run check:quick`와 `npm run test`를 실행합니다.
 4. `npm run build`를 실행합니다.
 5. DB 변경이 있으면 `npm run db:deploy`를 실행합니다.
 6. API를 `npm run start --workspace @personal-erp/api`로 실행합니다.
-7. Web을 `npm run start --workspace @personal-erp/web`로 실행합니다.
+7. Web을 `npm run start --workspace @personal-erp/web`로 실행합니다. 일반 프로세스의 Web 포트는 `3000`이고 Docker 배포의 기본 Web 포트는 `3100`입니다.
 8. reverse proxy나 포트 포워딩을 실제 주소와 맞춥니다.
 9. 아래 수동 스모크 체크를 완료합니다.
 
 ### Docker Compose 배포
 
 1. `env-examples/deploy.compose.env.example`를 `.deploy/compose.env`로 복사하고 실제 secret으로 교체합니다.
-2. `docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml config`로 구성을 확인합니다.
+2. `docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml config --quiet`로 환경값을 출력하지 않고 구성을 검증합니다.
 3. GitHub Actions -> Docker Hub push 방식이면 `IMAGE_TAG`를 발행된 `sha-...` 또는 `latest` 태그로 맞추고 `docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml pull`을 실행합니다.
 4. 서버/로컬 직접 빌드 방식이면 `build-docker-images.bat`로 `migrate`, `api`, `web` 이미지를 빌드합니다. tar 파일이 필요하면 `build-docker-images.bat --tag <tag> --save`를 사용합니다.
 5. `docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml up -d --no-build`로 MySQL, 마이그레이션, API, Web을 기동합니다.
-6. `docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml ps`에서 `api`, `web`, `mysql` health 상태와 `migrate` 완료 상태를 확인합니다.
+6. `docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml ps -a`에서 `api`, `web`, `mysql` health 상태와 `migrate` 완료 상태를 확인합니다.
 7. HTTPS reverse proxy 연결 후 아래 수동 스모크 체크를 완료합니다.
 
 ## 수동 스모크 체크
@@ -99,13 +99,13 @@
 - `GET /api/health`가 `status: ok`를 반환하는지 확인합니다.
 - `GET /api/health/ready`가 `status: ready`와 `checks.database: ok`를 반환하는지 확인합니다.
 - `SWAGGER_ENABLED=true`인 환경이라면 `GET /api/docs`가 열리는지 확인합니다.
-- `POST /auth/login`이 정상 응답하는지 확인합니다.
+- `POST /api/auth/login`이 정상 응답하는지 확인합니다.
 - 주요 API 응답 헤더에 `x-request-id`가 포함되는지 확인합니다.
 - 브라우저 네트워크 탭에서 오류 응답의 `x-request-id`를 읽을 수 있는지 확인합니다. CORS 노출 헤더가 빠지면 Web 오류 알림의 요청번호가 비어 보입니다.
-- `POST /auth/login` 응답에 `Cache-Control: no-store`가 포함되는지 확인합니다.
+- `POST /api/auth/login` 응답에 `Cache-Control: no-store`가 포함되는지 확인합니다.
 - 허용되지 않은 origin으로 cookie-auth 요청을 보냈을 때 `403 Origin not allowed`가 나는지 확인합니다.
 - 보호 엔드포인트 호출 시 Bearer 토큰 없이 `401`이 오는지 확인합니다.
-- 차단된 인증/권한 시나리오를 한 번 실행해 `auth.*`, `authorization.scope_denied`, `system.readiness_failed` 로그가 남는지 확인합니다.
+- 인증 실패와 권한 거부 시 `auth.*`와 `authorization.scope_denied` 로그를 각각 확인합니다. `system.readiness_failed`는 별도 테스트 환경에서 준비 상태 확인이 실패할 때 확인합니다.
 - 로그인 후 `GET /api/operations/summary`, `GET /api/operations/system-status`, `GET /api/operations/alerts`가 현재 워크스페이스 기준으로 응답하는지 확인합니다.
 - 로그인 후 `GET /api/funding-account-status/summary`가 현재 워크스페이스 기준 자금수단별 수입/지출/잔액 현황을 반환하는지 확인합니다.
 - 운영 반출을 허용한 계정으로 `POST /api/operations/exports`를 실행했을 때 UTF-8 CSV payload가 내려오고 `operations_export.run` 감사 이벤트가 남는지 확인합니다.
@@ -127,12 +127,14 @@
 - `/register`에서 표시 이름, 이메일, 비밀번호, 필수 이용약관/개인정보 처리 동의 입력 흐름이 정상인지 확인합니다.
 - 회원가입 인증 메일 본문에 실제 Web 도메인 인증 링크와 만료 안내가 표시되는지 확인합니다.
 - 로그인 후 대시보드로 이동하는지 확인합니다.
-- 좌측 내비게이션 트리가 현재 로그인한 멤버의 역할(OWNER, MANAGER, VIEWER)에 따라 다르게 필터링되어 렌더링되는지 확인합니다.
-- `/settings/workspace`에서 사업장/기본 장부 설정이 열리고, Owner/Manager 수정 권한 제어가 동작하는지 확인합니다.
+- 좌측 메뉴가 멤버 역할(`OWNER`, `MANAGER`, `EDITOR`, `VIEWER`)과 `/admin/navigation`의 노출 설정에 맞는지 확인합니다.
+- `/settings/workspace`에서 `OWNER`와 `MANAGER`만 이름과 시간대 등을 수정할 수 있고, 사업장 상태와 기준 통화는 변경할 수 없는지 확인합니다.
+- `ACTIVE` 또는 `TRIAL` 사업장의 활성 원화 장부에서만 업무 데이터 변경을 허용하는지 확인합니다. 중지된 사업장에서도 세션 복원과 다른 사업장 전환이 가능해야 합니다.
 - `/settings/account/profile`, `/settings/account/password`, `/settings/account/sessions`, `/settings/account/events`에서 계정 보안 하위 화면이 정상적으로 열리는지 확인합니다.
 - 전체 관리자 계정이라면 `/admin`, `/admin/users`, `/admin/tenants`, `/admin/support-context`, `/admin/security-threats`, `/admin/operations`가 정상적으로 열리는지 확인합니다.
 - `/admin/support-context`에서 특정 사업장/장부를 선택했을 때 상단바에 `지원 모드` 배지가 보이고, 지원 문맥 해제 시 배지가 사라지는지 확인합니다.
-- `/admin/members`에서 현재 멤버 목록, 새 멤버 이메일 초대, 역할 수정, 상태(ACTIVE/SUSPENDED) 변경 및 워크스페이스 제거 기능이 동작하는지 확인합니다.
+- 일반 사업장에서는 `/admin/members` 목록을 `OWNER`와 `MANAGER`가 조회하고, 초대·역할 변경·정지·제거는 `OWNER`만 수행할 수 있는지 확인합니다.
+- 마지막 활성 소유자의 강등·정지·제거와 계정 잠금·비활성화가 차단되는지 확인합니다. 계정이 잠긴 사용자는 남은 소유자 수에 포함되지 않습니다.
 - 멤버 초대 메일 본문에 실제 Web 도메인 초대 링크와 만료 안내가 표시되는지 확인합니다.
 - `/admin/logs`에서 워크스페이스 단위 주요 권한/보안 감사 이벤트 조회가 되는지 확인합니다.
 - `/admin/policy`에서 권한 정책 요약이 표시되는지 확인합니다.
@@ -140,7 +142,7 @@
 - `/operations/status`, `/operations/alerts`에서 시스템 상태와 파생 알림이 정상 표시되는지 확인합니다.
 - `/operations/exports`에서 수동 CSV 반출 CTA가 동작하고, `/operations/notes`에서 운영 메모 저장 흐름이 동작하는지 확인합니다.
 - `/reference-data`, `/reference-data/funding-accounts`, `/reference-data/categories`, `/reference-data/lookups`에서 기준 데이터 하위 화면이 정상적으로 열리는지 확인합니다.
-- `/periods`에서 최신 진행월을 열거나 열린 기간을 확인할 수 있고, 최근 월 마감 전 다음 월 오픈이 차단되는지 확인합니다.
+- `/periods`에서 `OWNER`와 `MANAGER`는 월을 열 수 있고, 마감과 재오픈은 `OWNER`만 할 수 있는지 확인합니다. 최근 월을 마감하기 전에는 다음 월 열기가 차단되어야 합니다.
 - `/insurances`, `/liabilities`, `/vehicles`, `/recurring`에서 보험 계약, 부채 관리, 차량 운영, 반복 규칙 화면이 데이터를 불러오는지 확인합니다.
 - `/vehicles/fuel` 또는 `/vehicles/maintenance`에서 회계 연동을 켠 연료/정비 기록을 저장하면 연결 수집거래 상태가 표시되고, `/transactions`에서 해당 거래를 조회할 수 있는지 확인합니다.
 - 차량 연료/정비에서 생성된 연결 수집거래는 `/transactions`에서 직접 수정/삭제가 막히고, 미확정 상태에서는 차량 화면에서만 동기화/연결 해제가 되는지 확인합니다.
@@ -148,9 +150,10 @@
 - `/plan-items/generate`에서 현재 월 계획 항목을 생성하고, `/plan-items`에서 연결된 수집 거래 상태를 추적할 수 있는지 확인합니다.
 - `/imports`에서 UTF-8 텍스트 업로드와 IM뱅크 PDF 파일첨부 업로드가 열리고, `/imports/[batchId]` 작업대에서 최신 진행월 기준 collect preview, 단건 등록, 일괄 등록 진행률이 표시되는지 확인합니다.
 - `/transactions`에서 거래 Quick Add 저장 후 목록이 갱신되고, 전표 준비 거래를 확정할 수 있는지 확인합니다.
-- `/journal-entries`에서 확정 전표를 조회하고 반전/정정 전표 CTA가 유지되는지 확인합니다.
+- `/journal-entries`에서 같은 진행월의 일반 확정 전표는 반전·정정할 수 있고 이전 월의 일반 확정 전표는 반전만 가능한지 확인합니다. 기초·이월·반전 전표는 두 동작을 모두 차단해야 합니다.
+- 신규 부채 계약의 기본값이 `2200 차입금`이고 기존 계약과 전표가 유지되는지 확인합니다. 상환 전표는 직접 정정을 막고, 반전 후 일정 재준비·재확정 시 원금이 한 번만 차감되어야 합니다.
 - `/financial-statements`, `/funding-account-status`, `/carry-forwards`, `/forecast`에서 재무제표 생성, 자금수단별 현황, 차기 이월 생성, 현재 월/다음 달 전망 확인 흐름이 깨지지 않았는지 확인합니다.
-- 브라우저 새로고침 후 `POST /auth/refresh` 기반 세션 복원이 되는지 확인합니다.
+- 브라우저 새로고침 후 `POST /api/auth/refresh` 기반 세션 복원이 되는지 확인합니다.
 - 실패 경고가 내부 함수명이나 영어 정책명만 노출하지 않고, 사용자가 취할 수 있는 안내를 먼저 보여주는지 확인합니다.
 - 실패 경고의 `개발자 진단 정보`를 펼쳤을 때 오류 코드, HTTP 상태, 요청 경로, 요청번호, validator 원본 항목 또는 원본 응답 본문을 확인할 수 있는지 확인합니다.
 - 모바일 폭에서 `DataTableCard` 기반 목록이 카드형으로 전환되고, 5개 초과 목록에서 5/10/20개 단위 페이지네이션과 이전/다음 이동이 동작하는지 확인합니다.
@@ -161,8 +164,9 @@
 - `npm run db:deploy`는 운영 반영용 마이그레이션 명령으로 사용합니다.
 - `npm run db:migrate`는 개발 환경 기준 명령으로 사용합니다.
 - `npm run db:deploy:latest-baseline`은 새 빈 DB 전용 최신 스키마 1회 적용 명령입니다. 기존 DB나 운영 DB에는 사용하지 않습니다.
-- `npm run db:seed`는 현재 구현상 기존 데이터를 지우고 데모 데이터를 다시 넣습니다.
-- 따라서 `npm run db:seed`는 운영 DB에 절대 실행하지 않습니다.
+- `npm run db:seed`는 데모 계정과 샘플 데이터를 생성하거나 갱신합니다. 데모 계정의 비밀번호가 바뀌고, 초기 관리자 설정이 있으면 해당 계정의 비밀번호와 전역 권한도 갱신됩니다.
+- `npm run db:seed:reset`은 데모 사용자와 다른 멤버가 없는 데모 사업장을 삭제한 뒤 다시 시드합니다. 다른 멤버가 있는 사업장은 삭제 대상에서 제외됩니다.
+- 두 명령 모두 실제 운영 데이터가 있는 DB에서는 실행하지 않습니다.
 - 운영 반영 전에는 대상 DB가 진짜 운영 DB인지, 로컬/스테이징 DB인지 다시 확인합니다.
 
 ## 장애 대응 시 우선 확인 순서
@@ -180,7 +184,7 @@
 - `CORS_ALLOWED_ORIGINS`에 실제 Web origin이 빠지지 않았는지 확인합니다.
 - Docker 배포에서 `NEXT_PUBLIC_API_BASE_URL`을 바꿨다면 Web 이미지를 다시 빌드했는지 확인합니다. 컨테이너 재시작만으로는 Next.js 정적 번들에 박힌 API URL이 바뀌지 않습니다.
 - `personal-erp-web` 컨테이너 안의 `.next` 산출물에 예전 API URL이 남아 있지 않은지 확인합니다.
-- 브라우저 네트워크 탭에서 `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout` 응답 코드를 확인합니다.
+- 브라우저 네트워크 탭에서 `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout` 응답 코드를 확인합니다.
 - API 쪽 `401`, CORS, URL mismatch가 있는지 확인합니다.
 - API 로그에서 `auth.login_failed`, `auth.login_rate_limited`, `auth.browser_origin_blocked`, `auth.refresh_failed`, `auth.access_denied`를 먼저 확인합니다.
 

@@ -24,7 +24,7 @@ import {
  * 잠금된 운영월의 마감 데이터를 공식 재무제표 스냅샷으로 고정하는 유스케이스입니다.
  *
  * 재무제표는 사용자가 보는 리포트이면서 이후 비교/감사 기준이 되므로, 실시간 거래가 아니라
- * `LOCKED` 기간의 마감 스냅샷과 `POSTED` 전표만 원천으로 삼습니다.
+ * `LOCKED` 기간의 마감 스냅샷과 유효 전표(역분개된 원전표 포함)를 원천으로 삼습니다.
  */
 @ApplicationService()
 export class GenerateFinancialStatementsUseCase {
@@ -97,7 +97,7 @@ export class GenerateFinancialStatementsUseCase {
       '기초 잔액 스냅샷의 회계등식이 성립하지 않습니다.'
     );
 
-    // 재무제표는 마감 스냅샷과 POSTED 전표 라인을 공식 원천으로 삼는다.
+    // 재무제표는 마감 스냅샷과 해당 기간의 유효 전표 라인을 공식 원천으로 삼는다.
     // 전월 순자산은 순자산 변동표 비교 기준으로만 사용하고 현재 월 수치는 마감 기준에서 산출한다.
     const payloads = buildStatementPayloads({
       monthLabel: `${period.year}-${String(period.month).padStart(2, '0')}`,
@@ -114,6 +114,7 @@ export class GenerateFinancialStatementsUseCase {
       tenantId: workspace.tenantId,
       ledgerId: workspace.ledgerId,
       periodId: period.id,
+      sourceClosingSnapshotId: closingSnapshot.id,
       currency: period.ledger.baseCurrency,
       payloads: [...payloads]
     });

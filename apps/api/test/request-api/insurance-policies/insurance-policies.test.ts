@@ -347,6 +347,37 @@ test('PATCH /insurance-policies/:id updates an insurance policy and syncs its ex
       new Date('2026-03-27T00:00:00.000Z')
     );
     assert.equal(syncedRecurringRule?.isActive, false);
+    assert.equal(syncedRecurringRule.ledgerTransactionTypeId, null);
+    const withoutMaturity = await context.request(
+      '/insurance-policies/policy-1',
+      {
+        method: 'PATCH',
+        headers: context.authHeaders(),
+        body: {
+          provider: '삼성화재',
+          productName: '업무용 차량 보험 플러스',
+          monthlyPremiumWon: 46_000,
+          paymentDay: 27,
+          cycle: 'YEARLY',
+          fundingAccountId: 'acc-1b',
+          categoryId: 'cat-1',
+          recurringStartDate: '2026-03-27',
+          renewalDate: '2026-12-05',
+          isActive: true
+        }
+      }
+    );
+    assert.equal(withoutMaturity.status, 200);
+    assert.equal(
+      context.state.insurancePolicies.find((policy) => policy.id === 'policy-1')
+        ?.maturityDate,
+      null
+    );
+    assert.equal(
+      context.state.recurringRules.find((rule) => rule.id === 'rr-policy-1')
+        ?.endDate,
+      null
+    );
     assert.equal(context.state.recurringRules.length, 3);
   } finally {
     await context.close();

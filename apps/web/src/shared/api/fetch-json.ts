@@ -1,4 +1,5 @@
 import {
+  getSessionRevision,
   getStoredAccessToken,
   refreshStoredAccessToken,
   handleUnauthorizedSession
@@ -224,12 +225,17 @@ export async function fetchJsonWithConfig<T>(
   config: FetchJsonConfig,
   options: FetchJsonOptions = {}
 ): Promise<T> {
+  const revision = getSessionRevision();
   try {
-    return await sendRequest(path, config, options, true);
+    return await sendRequest(path, config, options, true, revision);
   } catch (error) {
-    if (isUnauthorizedRequestError(error)) {
+    if (
+      isUnauthorizedRequestError(error) ||
+      (error instanceof ApiRequestError && error.status === 403)
+    ) {
       throw error;
     }
+    assertCurrentSession(options, revision);
 
     // 데모 폴백은 조회성 요청에만 기본 허용한다.
     // mutation 실패를 성공처럼 꾸미면 실제 운영 데이터와 화면 상태가 갈라질 수 있다.
@@ -265,17 +271,26 @@ export async function fetchJsonWithConfig<T>(
   }
 }
 
+function assertCurrentSession(options: FetchJsonOptions, revision: number) {
+  if (options.requireAuth && revision !== getSessionRevision()) {
+    throw new UnauthorizedRequestError(
+      '로그인 정보나 사업장이 변경되어 이전 요청을 중단했습니다.'
+    );
+  }
+}
+
 async function sendRequest<T>(
   path: string,
   config: FetchJsonConfig,
   options: FetchJsonOptions,
-  allowRefresh: boolean
+  allowRefresh: boolean,
+  revision: number
 ): Promise<T> {
   const headers = new Headers();
   let body: BodyInit | undefined;
 
+  const token = options.requireAuth ? config.getAccessToken?.() : null;
   if (options.requireAuth) {
-    const token = config.getAccessToken?.();
     if (!token) {
       config.onUnauthorized?.();
       throw new UnauthorizedRequestError(
@@ -316,13 +331,20 @@ async function sendRequest<T>(
   });
 
   const responseBody = await readResponseBody(response);
+  // 이전 사업장의 응답이 새 화면을 덮거나 새 권한으로 쓰기 요청을 재시도하지 않도록 합니다.
+  assertCurrentSession(options, revision);
 
   // access token 만료는 한 번만 refresh 후 재시도한다.
   // refresh 재사용이나 서버 거부가 발생하면 세션 정리 흐름으로 넘겨 무한 재시도를 막는다.
   if (response.status === 401 && options.requireAuth && allowRefresh) {
-    const refreshedToken = await config.refreshAccessToken?.();
+    const currentToken = config.getAccessToken?.();
+    const refreshedToken =
+      currentToken && currentToken !== token
+        ? currentToken
+        : await config.refreshAccessToken?.();
+    assertCurrentSession(options, revision);
     if (refreshedToken) {
-      return sendRequest(path, config, options, false);
+      return sendRequest(path, config, options, false, revision);
     }
   }
 

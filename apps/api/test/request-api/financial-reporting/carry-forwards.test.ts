@@ -550,3 +550,153 @@ test('GET /carry-forwards returns the stored carry forward view for the selected
     await context.close();
   }
 });
+
+test('Failed regeneration restores the original carry forward, opening snapshot and every line', async () => {
+  const context = await createRequestTestContext();
+  try {
+    const fixture = seedCancelableCarryForwardFixture(context, {
+      prefix: 'atomic-replace'
+    });
+    const before = structuredClone({
+      records: context.state.carryForwardRecords,
+      snapshots: context.state.openingBalanceSnapshots,
+      lines: context.state.balanceSnapshotLines
+    });
+    context.state.failOpeningBalanceSnapshotCreate = true;
+    const response = await context.request('/carry-forwards/generate', {
+      method: 'POST',
+      headers: context.authHeaders(),
+      body: { fromPeriodId: fixture.sourcePeriodId, replaceExisting: true }
+    });
+    assert.equal(response.status, 500);
+    assert.deepEqual(context.state.carryForwardRecords, before.records);
+    assert.deepEqual(context.state.openingBalanceSnapshots, before.snapshots);
+    assert.deepEqual(context.state.balanceSnapshotLines, before.lines);
+  } finally {
+    await context.close();
+  }
+});
+
+test('A plan in the next month blocks both cancellation and replacement', async () => {
+  const context = await createRequestTestContext();
+  try {
+    const fixture = seedCancelableCarryForwardFixture(context, {
+      prefix: 'used-target'
+    });
+    context.state.planItems.push({
+      id: 'plan-used-target',
+      tenantId: 'tenant-1',
+      ledgerId: 'ledger-1',
+      periodId: fixture.targetPeriodId,
+      recurringRuleId: 'rr-seed-1',
+      ledgerTransactionTypeId: 'ltt-1-expense',
+      fundingAccountId: 'acc-1',
+      categoryId: 'cat-1c',
+      title: 'Recurring payment',
+      plannedAmount: 75_000,
+      plannedDate: new Date('2026-08-12T00:00:00Z'),
+      status: 'DRAFT',
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+    for (const [url, body] of [
+      [
+        `/carry-forwards/${fixture.carryForwardRecordId}/cancel`,
+        { reason: 'Cancel' }
+      ],
+      [
+        '/carry-forwards/generate',
+        { fromPeriodId: fixture.sourcePeriodId, replaceExisting: true }
+      ]
+    ] as const) {
+      const response = await context.request(url, {
+        method: 'POST',
+        headers: context.authHeaders(),
+        body
+      });
+      assert.equal(response.status, 409);
+      assert.match((response.body as { message: string }).message, /계획/);
+    }
+    assert.equal(
+      context.state.carryForwardRecords[0]?.id,
+      fixture.carryForwardRecordId
+    );
+    assert.equal(
+      context.state.openingBalanceSnapshots[0]?.id,
+      fixture.openingSnapshotId
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+test('Close rejects a balanced carry when the bank differs from the previous closing snapshot', async () => {
+  const context = await createRequestTestContext();
+  try {
+    const fixture = seedCancelableCarryForwardFixture(context, {
+      prefix: 'wrong-bank',
+      openingAmount: 1_250_000
+    });
+    const line = context.state.balanceSnapshotLines.find(
+      (l) => l.id === 'wrong-bank-opening-asset'
+    );
+    assert.ok(line);
+    line.fundingAccountId = 'acc-1b';
+    const result = await context.request(
+      '/accounting-periods/' + fixture.targetPeriodId + '/close',
+      {
+        method: 'POST',
+        headers: context.authHeaders(),
+        body: {}
+      }
+    );
+    assert.equal(result.status, 400);
+    assert.match(
+      (result.body as { message: string }).message,
+      /전월 마감 이월액/
+    );
+    assert.equal(
+      context.state.accountingPeriods.find(
+        (p) => p.id === fixture.targetPeriodId
+      )?.status,
+      'OPEN'
+    );
+    assert.ok(
+      !context.state.closingSnapshots.some(
+        (s) => s.periodId === fixture.targetPeriodId
+      )
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+test('A subsequent period cannot bypass the carry check by claiming an initial balance', async () => {
+  const context = await createRequestTestContext();
+  try {
+    const fixture = seedCancelableCarryForwardFixture(context, {
+      prefix: 'fake-initial',
+      sourceMonth: 12
+    });
+    const opening = context.state.openingBalanceSnapshots.find(
+      (s) => s.id === fixture.openingSnapshotId
+    );
+    assert.ok(opening);
+    opening.sourceKind = 'INITIAL_SETUP';
+    const result = await context.request(
+      '/accounting-periods/' + fixture.targetPeriodId + '/close',
+      {
+        method: 'POST',
+        headers: context.authHeaders(),
+        body: {}
+      }
+    );
+    assert.equal(result.status, 400);
+    assert.match(
+      (result.body as { message: string }).message,
+      /첫 운영 월 이후/
+    );
+  } finally {
+    await context.close();
+  }
+});

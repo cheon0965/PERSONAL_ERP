@@ -92,17 +92,21 @@ export class WorkspaceBootstrapService {
   async ensureForUser(
     prisma: WorkspaceBootstrapPrisma,
     userId: string
-  ): Promise<{
-    tenantId: string;
-    ledgerId: string;
-    membershipId: string;
-  }> {
+  ): Promise<void> {
+    // 이메일 인증은 초대받은 사업장의 권한·상태·기준정보를 변경하지 않는다.
+    const membership = await prisma.tenantMembership.findFirst({
+      where: { userId, status: 'ACTIVE' },
+      select: { id: true }
+    });
+    if (membership) return;
     const user = await this.getUserOrThrow(prisma, userId);
-    const { tenantId, ledgerId, membershipId } =
-      await this.ensureTenantAndLedger(prisma, user);
-    await this.ensureBaseMasters(prisma, tenantId, ledgerId);
-    await ensureDefaultWorkspaceNavigation(prisma, tenantId);
-    return { tenantId, ledgerId, membershipId };
+    await this.createWorkspace(prisma, user, {
+      tenantSlug: buildTenantSlug(user),
+      tenantName: buildTenantName(user),
+      ledgerName: DEFAULT_LEDGER_NAME,
+      baseCurrency: 'KRW',
+      timezone: 'Asia/Seoul'
+    });
   }
 
   async createAdditionalWorkspaceForUser(
@@ -115,6 +119,14 @@ export class WorkspaceBootstrapService {
     membershipId: string;
   }> {
     const user = await this.getUserOrThrow(prisma, userId);
+    return this.createWorkspace(prisma, user, input);
+  }
+
+  private async createWorkspace(
+    prisma: WorkspaceBootstrapPrisma,
+    user: WorkspaceBootstrapUser,
+    input: CreateWorkspaceBootstrapInput
+  ) {
     const tenant = await prisma.tenant.create({
       data: {
         slug: normalizeWorkspaceSlug(input.tenantSlug),
@@ -126,7 +138,7 @@ export class WorkspaceBootstrapService {
       data: {
         tenantId: tenant.id,
         name: normalizeLedgerName(input.ledgerName),
-        baseCurrency: normalizeCurrency(input.baseCurrency),
+        baseCurrency: 'KRW',
         timezone: normalizeTimezone(input.timezone),
         status: LedgerStatus.ACTIVE,
         openedFromYearMonth:
@@ -177,106 +189,6 @@ export class WorkspaceBootstrapService {
     }
 
     return user;
-  }
-
-  private async ensureTenantAndLedger(
-    prisma: WorkspaceBootstrapPrisma,
-    user: WorkspaceBootstrapUser
-  ) {
-    let tenant = await prisma.tenant.findFirst({
-      where: {
-        memberships: {
-          some: { userId: user.id }
-        }
-      },
-      orderBy: { createdAt: 'asc' }
-    });
-
-    if (!tenant) {
-      tenant = await prisma.tenant.create({
-        data: {
-          slug: buildTenantSlug(user),
-          name: buildTenantName(user),
-          status: TenantStatus.ACTIVE
-        }
-      });
-    }
-
-    let membership = await prisma.tenantMembership.findUnique({
-      where: {
-        tenantId_userId: {
-          tenantId: tenant.id,
-          userId: user.id
-        }
-      }
-    });
-
-    if (!membership) {
-      membership = await prisma.tenantMembership.create({
-        data: {
-          tenantId: tenant.id,
-          userId: user.id,
-          role: TenantMembershipRole.OWNER,
-          status: TenantMembershipStatus.ACTIVE
-        }
-      });
-    } else if (
-      membership.role !== TenantMembershipRole.OWNER ||
-      membership.status !== TenantMembershipStatus.ACTIVE
-    ) {
-      membership = await prisma.tenantMembership.update({
-        where: { id: membership.id },
-        data: {
-          role: TenantMembershipRole.OWNER,
-          status: TenantMembershipStatus.ACTIVE
-        }
-      });
-    }
-
-    let ledger = tenant.defaultLedgerId
-      ? await prisma.ledger.findUnique({
-          where: { id: tenant.defaultLedgerId }
-        })
-      : null;
-
-    if (!ledger) {
-      ledger = await prisma.ledger.findFirst({
-        where: { tenantId: tenant.id },
-        orderBy: { createdAt: 'asc' }
-      });
-    }
-
-    if (!ledger) {
-      ledger = await prisma.ledger.create({
-        data: {
-          tenantId: tenant.id,
-          name: DEFAULT_LEDGER_NAME,
-          baseCurrency: 'KRW',
-          timezone: 'Asia/Seoul',
-          status: LedgerStatus.ACTIVE,
-          openedFromYearMonth: formatYearMonth(user.createdAt)
-        }
-      });
-    }
-
-    if (
-      tenant.defaultLedgerId !== ledger.id ||
-      tenant.status !== TenantStatus.ACTIVE
-    ) {
-      tenant = await prisma.tenant.update({
-        where: { id: tenant.id },
-        data: {
-          defaultLedgerId: ledger.id,
-          status: TenantStatus.ACTIVE
-        }
-      });
-    }
-
-    return {
-      tenantId: tenant.id,
-      ledgerId: ledger.id,
-      membershipId: membership.id
-    };
   }
 
   private async ensureBaseMasters(
@@ -404,10 +316,6 @@ function normalizeWorkspaceSlug(value: string): string {
 
 function normalizeLedgerName(value: string): string {
   return value.trim().replace(/\s+/g, ' ');
-}
-
-function normalizeCurrency(value: string): string {
-  return value.trim().toUpperCase();
 }
 
 function normalizeTimezone(value: string): string {

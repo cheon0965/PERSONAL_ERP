@@ -420,3 +420,87 @@ test('POST /auth/current-workspace rejects a workspace without active membership
     await context.close();
   }
 });
+
+test('workspace creation validates the single currency, timezone, month and nonblank names', async () => {
+  const context = await createRequestTestContext();
+  try {
+    for (const invalid of [
+      { baseCurrency: 'USD' },
+      { timezone: 'Invalid/Zone' },
+      { openedFromYearMonth: '2026-13' },
+      { ledgerName: '  ' }
+    ]) {
+      const response = await context.request('/auth/workspaces', {
+        method: 'POST',
+        headers: context.authHeaders(),
+        body: {
+          tenantName: 'A',
+          tenantSlug: 'new-workspace',
+          ledgerName: 'B',
+          baseCurrency: 'KRW',
+          timezone: 'Asia/Seoul',
+          ...invalid
+        }
+      });
+      assert.equal(response.status, 400);
+    }
+    assert.equal(context.state.tenants.length, 2);
+  } finally {
+    await context.close();
+  }
+});
+
+test('a suspended workspace cannot be deleted or count as the last usable workspace, and switching still works', async () => {
+  const context = await createRequestTestContext();
+  try {
+    const other = addWorkspaceFixture(context.state);
+    context.state.tenants[0]!.status = 'SUSPENDED';
+    const headers = context.authHeaders();
+    assert.equal((await context.request('/auth/me', { headers })).status, 200);
+    const switched = await context.request('/auth/current-workspace', {
+      method: 'POST',
+      headers,
+      body: { tenantId: other.tenantId }
+    });
+    assert.equal(switched.status, 201);
+    assert.equal(
+      (
+        await context.request('/auth/workspaces/tenant-1', {
+          method: 'DELETE',
+          headers
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await context.request('/auth/workspaces/' + other.tenantId, {
+          method: 'DELETE',
+          headers
+        })
+      ).status,
+      400
+    );
+    assert.equal(context.state.tenants.length, 3);
+  } finally {
+    await context.close();
+  }
+});
+
+test('the default ledger must belong to the selected tenant', async () => {
+  const context = await createRequestTestContext();
+  try {
+    context.state.tenants[0]!.defaultLedgerId = 'ledger-2';
+    const me = await context.request('/auth/me', {
+      headers: context.authHeaders()
+    });
+    assert.equal(me.status, 200);
+    assert.equal(
+      (me.body as { currentWorkspace: { ledger: { id: string } } })
+        .currentWorkspace.ledger.id,
+      'ledger-1'
+    );
+  } finally {
+    await context.close();
+  }
+});

@@ -10,6 +10,8 @@ import { mapAccountingPeriodRecordToItem } from '../../accounting-periods/public
 import {
   buildOperationalHighlights,
   buildTrendPoint,
+  isRemainingPlan,
+  resolveReportingCash,
   summarizeJournalLines,
   summarizeRemainingPlanItems
 } from '../../reporting/model/reporting-metrics';
@@ -25,17 +27,18 @@ export function projectMonthlyForecast(
   const minimumReserveWon =
     readModel.minimumReserveWon ?? DEFAULT_MINIMUM_RESERVE_WON;
   const sinkingFundWon =
-    readModel.monthlySinkingFundWon ?? DEFAULT_MONTHLY_SINKING_FUND_WON;
+    readModel.basisStatus === 'OFFICIAL_LOCKED'
+      ? 0
+      : (readModel.monthlySinkingFundWon ?? DEFAULT_MONTHLY_SINKING_FUND_WON);
   const confirmed = summarizeJournalLines(readModel.targetJournalLines);
   const remainingPlan = summarizeRemainingPlanItems({
-    planItems: readModel.targetPlanItems,
+    planItems:
+      readModel.basisStatus === 'OFFICIAL_LOCKED'
+        ? []
+        : readModel.targetPlanItems,
     ledgerTransactionTypes: readModel.ledgerTransactionTypes
   });
-  const actualBalanceWon =
-    readModel.basisStatus === 'OFFICIAL_LOCKED'
-      ? (readModel.targetClosingSnapshot?.cashBalanceWon ??
-        readModel.currentFundingBalanceWon)
-      : readModel.currentFundingBalanceWon;
+  const actualBalanceWon = resolveReportingCash(readModel);
   const expectedIncomeWon = remainingPlan.plannedIncomeWon;
   const expectedMonthEndBalanceWon = subtractMoneyWon(
     subtractMoneyWon(
@@ -80,7 +83,7 @@ export function projectMonthlyForecast(
     trend: readModel.trend.map((item) => {
       const metrics = summarizeJournalLines(item.journalLines);
       const plans = summarizeRemainingPlanItems({
-        planItems: item.planItems,
+        planItems: item.period.status === 'LOCKED' ? [] : item.planItems,
         ledgerTransactionTypes: readModel.ledgerTransactionTypes
       });
 
@@ -115,7 +118,11 @@ export function projectMonthlyForecast(
         : null,
     notes: buildNotes(readModel),
     categoryDrivers: buildCategoryDrivers(readModel),
-    periodComparison: buildPeriodComparison(readModel, confirmed),
+    periodComparison: buildPeriodComparison(
+      readModel,
+      confirmed,
+      actualBalanceWon
+    ),
     nextMonthProjection: buildNextMonthProjection(
       readModel,
       expectedMonthEndBalanceWon
@@ -201,11 +208,7 @@ function buildCategoryDrivers(
   );
 
   for (const item of readModel.targetCategoryPlanItems) {
-    if (
-      item.status === 'CONFIRMED' ||
-      item.status === 'SKIPPED' ||
-      item.status === 'EXPIRED'
-    )
+    if (readModel.basisStatus === 'OFFICIAL_LOCKED' || !isRemainingPlan(item))
       continue;
 
     const flowKind = flowKindByTypeId.get(item.ledgerTransactionTypeId);
@@ -283,7 +286,8 @@ function buildCategoryDrivers(
 
 function buildPeriodComparison(
   readModel: MonthlyForecastReadModel,
-  currentConfirmed: { incomeWon: number; expenseWon: number }
+  currentConfirmed: { incomeWon: number; expenseWon: number },
+  actualBalanceWon: number
 ): ForecastPeriodComparison | null {
   if (!readModel.previousPeriodMetrics) return null;
 
@@ -305,7 +309,7 @@ function buildPeriodComparison(
   );
   const balanceChange =
     prev.balanceWon != null
-      ? subtractMoneyWon(readModel.currentFundingBalanceWon, prev.balanceWon)
+      ? subtractMoneyWon(actualBalanceWon, prev.balanceWon)
       : 0;
 
   return {
@@ -336,7 +340,10 @@ function buildNextMonthProjection(
     readModel.targetPeriod.month === 12 ? 1 : readModel.targetPeriod.month + 1;
   const monthLabel = `${nextYear}-${String(nextMonth).padStart(2, '0')}`;
 
-  const isOpen = readModel.nextPeriod != null;
+  if (readModel.nextPeriod?.status === 'LOCKED') return null;
+  const isOpen =
+    readModel.nextPeriod?.status === 'OPEN' ||
+    readModel.nextPeriod?.status === 'IN_REVIEW';
   const hasPlanItems = readModel.nextPeriodPlanItems.length > 0;
 
   const fixedCosts: ForecastFixedCostItem[] = [];
@@ -350,48 +357,47 @@ function buildNextMonthProjection(
     });
     estimatedIncomeWon = nextPlanSummary.plannedIncomeWon;
     estimatedExpenseWon = nextPlanSummary.plannedExpenseWon;
-  } else {
-    for (const rule of readModel.activeRecurringRules) {
-      if (rule.flowKind === 'INCOME') {
-        estimatedIncomeWon = addMoneyWon(estimatedIncomeWon, rule.amountWon);
-        fixedCosts.push({
-          label: rule.title,
-          amountWon: rule.amountWon,
-          source: 'RECURRING_RULE'
-        });
-      } else if (rule.flowKind === 'EXPENSE') {
-        estimatedExpenseWon = addMoneyWon(estimatedExpenseWon, rule.amountWon);
-        fixedCosts.push({
-          label: rule.title,
-          amountWon: rule.amountWon,
-          source: 'RECURRING_RULE'
-        });
-      }
-    }
-
-    for (const policy of readModel.activeInsurancePolicies) {
-      estimatedExpenseWon = addMoneyWon(
-        estimatedExpenseWon,
-        policy.monthlyPremiumWon
-      );
+  }
+  for (const rule of readModel.activeRecurringRules) {
+    if (rule.flowKind === 'INCOME') {
+      estimatedIncomeWon = addMoneyWon(estimatedIncomeWon, rule.amountWon);
       fixedCosts.push({
-        label: `${policy.provider} ${policy.productName}`,
-        amountWon: policy.monthlyPremiumWon,
-        source: 'INSURANCE'
+        label: rule.title,
+        amountWon: rule.amountWon,
+        source: 'RECURRING_RULE'
+      });
+    } else if (rule.flowKind === 'EXPENSE') {
+      estimatedExpenseWon = addMoneyWon(estimatedExpenseWon, rule.amountWon);
+      fixedCosts.push({
+        label: rule.title,
+        amountWon: rule.amountWon,
+        source: 'RECURRING_RULE'
       });
     }
+  }
 
-    for (const repayment of readModel.nextMonthDebtRepayments) {
-      estimatedExpenseWon = addMoneyWon(
-        estimatedExpenseWon,
-        repayment.totalAmount
-      );
-      fixedCosts.push({
-        label: `${repayment.lenderName} 상환`,
-        amountWon: repayment.totalAmount,
-        source: 'LIABILITY'
-      });
-    }
+  for (const policy of readModel.activeInsurancePolicies) {
+    estimatedExpenseWon = addMoneyWon(
+      estimatedExpenseWon,
+      policy.monthlyPremiumWon
+    );
+    fixedCosts.push({
+      label: `${policy.provider} ${policy.productName}`,
+      amountWon: policy.monthlyPremiumWon,
+      source: 'INSURANCE'
+    });
+  }
+
+  for (const repayment of readModel.nextMonthDebtRepayments) {
+    estimatedExpenseWon = addMoneyWon(
+      estimatedExpenseWon,
+      repayment.totalAmount
+    );
+    fixedCosts.push({
+      label: `${repayment.lenderName} 상환`,
+      amountWon: repayment.totalAmount,
+      source: 'LIABILITY'
+    });
   }
 
   const projectedBalanceWon = subtractMoneyWon(
@@ -402,18 +408,15 @@ function buildNextMonthProjection(
   const basisParts: string[] = [];
   if (hasPlanItems) {
     basisParts.push(`계획 항목 ${readModel.nextPeriodPlanItems.length}건`);
-  } else {
-    if (readModel.activeRecurringRules.length > 0) {
-      basisParts.push(`반복 규칙 ${readModel.activeRecurringRules.length}건`);
-    }
-    if (readModel.activeInsurancePolicies.length > 0) {
-      basisParts.push(`보험 ${readModel.activeInsurancePolicies.length}건`);
-    }
-    if (readModel.nextMonthDebtRepayments.length > 0) {
-      basisParts.push(
-        `부채 상환 ${readModel.nextMonthDebtRepayments.length}건`
-      );
-    }
+  }
+  if (readModel.activeRecurringRules.length > 0) {
+    basisParts.push(`반복 규칙 ${readModel.activeRecurringRules.length}건`);
+  }
+  if (readModel.activeInsurancePolicies.length > 0) {
+    basisParts.push(`보험 ${readModel.activeInsurancePolicies.length}건`);
+  }
+  if (readModel.nextMonthDebtRepayments.length > 0) {
+    basisParts.push(`부채 상환 ${readModel.nextMonthDebtRepayments.length}건`);
   }
 
   if (basisParts.length === 0 && !isOpen) {

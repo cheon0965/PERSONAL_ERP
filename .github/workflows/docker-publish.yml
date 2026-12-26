@@ -81,12 +81,17 @@ jobs:
           tags="${IMAGE_NAME}:sha-${short_sha}"
 
           if [ -n "${MANUAL_IMAGE_TAG}" ]; then
+            if [[ ! "${MANUAL_IMAGE_TAG}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ || "${MANUAL_IMAGE_TAG}" == "latest" ]]; then
+              echo 'Invalid image_tag. Use publish_latest for the latest tag.' >&2
+              exit 1
+            fi
             tags="${tags}"$'\n'"${IMAGE_NAME}:${MANUAL_IMAGE_TAG}"
           fi
 
-          if [ "${HEAD_BRANCH}" = "main" ] ||
-            [ "${HEAD_BRANCH}" = "master" ] ||
-            [ "${MANUAL_PUBLISH_LATEST}" = "true" ]; then
+          if [[ ( "${GITHUB_EVENT_NAME}" == "workflow_run" &&
+                  ( "${HEAD_BRANCH}" == "main" || "${HEAD_BRANCH}" == "master" ) ) ||
+                ( "${GITHUB_EVENT_NAME}" == "workflow_dispatch" &&
+                  "${MANUAL_PUBLISH_LATEST}" == "true" ) ]]; then
             tags="${tags}"$'\n'"${IMAGE_NAME}:latest"
           fi
 

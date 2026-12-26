@@ -3,7 +3,7 @@ import type {
   OperationsImportBatchStatusItem
 } from '@personal-erp/contracts';
 import type {
-  CollectedTransactionStatus,
+  LedgerTransactionFlowKind,
   ImportedRowParseStatus,
   Prisma
 } from '@prisma/client';
@@ -20,6 +20,7 @@ export type ImportRowSnapshot = {
 };
 
 export type ImportBatchSnapshot = {
+  periodId: string | null;
   id: string;
   sourceKind: OperationsImportBatchStatusItem['sourceKind'];
   fileName: string;
@@ -33,15 +34,11 @@ export type OperationsSnapshot = {
   generatedAt: string;
   currentPeriod: AccountingPeriodItem | null;
   readinessGaps: ReferenceReadinessGap[];
-  unresolvedTransactions: Array<{
-    id: string;
-    title: string;
-    status: CollectedTransactionStatus;
-    occurredOn: Date;
-  }>;
+  unresolvedTransactionCount: number;
+  latestUnresolvedAt: Date | null;
   importBatches: ImportBatchSnapshot[];
   remainingPlanItems: Array<{
-    id: string;
+    ledgerTransactionType: { flowKind: LedgerTransactionFlowKind };
     plannedAmount: Prisma.Decimal | number;
   }>;
   financialStatementSnapshotCount: number;

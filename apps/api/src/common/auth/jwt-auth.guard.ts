@@ -1,6 +1,7 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   UnauthorizedException
 } from '@nestjs/common';
@@ -20,6 +21,10 @@ import { AuthenticatedUser } from './authenticated-user.interface';
 import { AuthenticatedWorkspaceResolver } from './authenticated-workspace-resolver';
 import { getAccessTokenSecret } from './jwt-config';
 import { IS_PUBLIC_KEY } from './public.decorator';
+import {
+  canWriteWorkspace,
+  WorkspaceWriteScope
+} from './workspace-write.policy';
 
 type JwtAccessPayload = {
   sub: string;
@@ -64,6 +69,25 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     const resolved = await this.resolveUser(token, request);
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+      const scope = this.reflector.getAllAndOverride(WorkspaceWriteScope, [
+        context.getHandler(),
+        context.getClass()
+      ]);
+      const workspace = resolved.user.currentWorkspace;
+      const independent =
+        scope === 'account' ||
+        (scope === 'system' && resolved.user.isSystemAdmin);
+      if (
+        !independent &&
+        (!workspace || !canWriteWorkspace(workspace.tenant, workspace.ledger))
+      ) {
+        this.logAccessDenied(request, 'workspace_read_only', resolved.user.id);
+        throw new ForbiddenException(
+          '활성 또는 체험 중인 사업장의 활성 원화 장부에서만 변경할 수 있습니다.'
+        );
+      }
+    }
     request.user = resolved.user;
     request.authSessionId = resolved.sessionId;
     return true;

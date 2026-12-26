@@ -73,7 +73,8 @@ export class PrismaInsurancePolicyWriteAdapter implements InsurancePolicyWritePo
         where: {
           id: input.fundingAccountId,
           tenantId: input.tenantId,
-          ledgerId: input.ledgerId
+          ledgerId: input.ledgerId,
+          status: 'ACTIVE'
         },
         select: {
           id: true
@@ -83,7 +84,8 @@ export class PrismaInsurancePolicyWriteAdapter implements InsurancePolicyWritePo
         where: {
           id: input.categoryId,
           tenantId: input.tenantId,
-          ledgerId: input.ledgerId
+          ledgerId: input.ledgerId,
+          isActive: true
         },
         select: {
           id: true,
@@ -257,6 +259,7 @@ export class PrismaInsurancePolicyWriteAdapter implements InsurancePolicyWritePo
         },
         data: {
           accountId: recurringRulePayload.fundingAccountId,
+          ledgerTransactionTypeId: null,
           categoryId: recurringRulePayload.categoryId,
           title: recurringRulePayload.title,
           amountWon: recurringRulePayload.amountWon,
@@ -265,7 +268,7 @@ export class PrismaInsurancePolicyWriteAdapter implements InsurancePolicyWritePo
           ),
           dayOfMonth: recurringRulePayload.dayOfMonth,
           startDate: schedule.startDate,
-          endDate: schedule.endDate,
+          endDate: schedule.endDate ?? null,
           isActive: schedule.isActive,
           nextRunDate: schedule.nextRunDate
         },

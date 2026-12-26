@@ -31,15 +31,16 @@
 
 ## 먼저 볼 문서
 
-| 목적                    | 문서                                                                 |
-| ----------------------- | -------------------------------------------------------------------- |
-| 포트폴리오 핵심 요약    | [docs/PORTFOLIO_PROJECT_BRIEF.md](./docs/PORTFOLIO_PROJECT_BRIEF.md) |
-| 제출용 PPT와 발표 노트  | [docs/portfolio-ppt/README.md](./docs/portfolio-ppt/README.md)       |
-| 현재 구현 범위          | [docs/CURRENT_CAPABILITIES.md](./docs/CURRENT_CAPABILITIES.md)       |
-| 데모 체험 흐름          | [docs/DEMO_GUIDE.md](./docs/DEMO_GUIDE.md)                           |
-| 아키텍처 기준           | [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)                       |
-| API 요약                | [docs/API.md](./docs/API.md)                                         |
-| 검증 범위와 최신 실행값 | [docs/VALIDATION_NOTES.md](./docs/VALIDATION_NOTES.md)               |
+| 목적                     | 문서                                                                 |
+| ------------------------ | -------------------------------------------------------------------- |
+| 포트폴리오 핵심 요약     | [docs/PORTFOLIO_PROJECT_BRIEF.md](./docs/PORTFOLIO_PROJECT_BRIEF.md) |
+| 제출용 PPT와 발표 노트   | [docs/portfolio-ppt/README.md](./docs/portfolio-ppt/README.md)       |
+| 현재 구현 범위           | [docs/CURRENT_CAPABILITIES.md](./docs/CURRENT_CAPABILITIES.md)       |
+| ERP 업무 적합성·교차검증 | [2026-12-26 전수점검 보고서](./docs/ERP_REVIEW_2026-12-26.md)        |
+| 데모 체험 흐름           | [docs/DEMO_GUIDE.md](./docs/DEMO_GUIDE.md)                           |
+| 아키텍처 기준            | [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)                       |
+| API 요약                 | [docs/API.md](./docs/API.md)                                         |
+| 검증 범위와 최신 실행값  | [docs/VALIDATION_NOTES.md](./docs/VALIDATION_NOTES.md)               |
 
 전체 문서 목록은 [문서 인덱스](./docs/README.md)에서 확인합니다.
 
@@ -99,21 +100,21 @@ docs          제품, 도메인, 운영, 검증 문서
 
 ## 현재 구현 범위
 
-| 영역        | 구현 내용                                                                             |
-| ----------- | ------------------------------------------------------------------------------------- |
-| 인증/계정   | 공개 홈, 회원가입, 이메일 인증, 초대 수락, 로그인, 비밀번호 재설정, 토큰 재발급       |
-| 사업장/권한 | 현재 사업장과 장부, 사업장 전환, 멤버 초대, 역할 변경, 감사 로그                      |
-| 관리자      | 사용자 관리, 사업장 관리, 지원 문맥, 보안 위협 로그, 운영 상태, 메뉴와 권한 관리      |
-| 운영 지원   | 운영 허브, checklist, 예외 처리함, 월 마감 보조, 업로드 현황, 알림, 반출, 운영 메모   |
-| 기준 데이터 | 자금수단, 카테고리, 계정과목, 거래유형, 준비 상태 요약                                |
-| 월 운영     | 운영 기간 열기/마감/재오픈, 수집 거래 생성/수정/삭제/확정, 전표 반전/정정             |
-| 업로드      | UTF-8 텍스트 업로드, IM뱅크 텍스트 PDF 파싱, 스캔 PDF 차단, 행별 검토와 일괄 등록     |
-| 계획        | 반복 규칙, 계획 항목 생성, 계획과 거래/전표 추적                                      |
-| 운영 자산   | 보험, 부채와 상환 일정, 차량, 연료/정비 이력, 선택적 회계 연동                        |
-| 보고/판단   | 대시보드, 재무제표, 자금수단별 현황, 차기 이월, 기간 전망                             |
-| 공개/검색   | 실제 운영 화면 기반 공개 홈, 한글 검색어 메타데이터, FAQ, robots/sitemap              |
-| 화면 경험   | 데스크톱 표 화면, 모바일 카드 목록, 모바일 5/10/20개 단위 페이지 처리                 |
-| 오류 경험   | 사용자용 오류 메시지와 개발자용 진단 정보를 분리하고, 진단 정보는 기본 접힘 상태 제공 |
+| 영역        | 구현 내용                                                                                                                    |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 인증/계정   | 공개 홈, 회원가입, 이메일 인증, 초대 수락, 로그인, 비밀번호 재설정, 토큰 재발급                                              |
+| 사업장/권한 | 현재 사업장과 장부, 사업장 전환, 멤버 초대, 역할 변경, 감사 로그                                                             |
+| 관리자      | 사용자 관리, 사업장 관리, 지원 문맥, 보안 위협 로그, 운영 상태, 메뉴와 권한 관리                                             |
+| 운영 지원   | 운영 허브, checklist, 예외 처리함, 월 마감 보조, 업로드 현황, 알림, 반출, 운영 메모                                          |
+| 기준 데이터 | 자금수단, 카테고리, 계정과목, 거래유형, 준비 상태 요약                                                                       |
+| 월 운영     | 운영 기간 열기/마감/재오픈, 수집 거래 생성/수정/삭제/확정, 전표 반전/정정                                                    |
+| 업로드      | UTF-8 텍스트, 은행 계좌용 IM뱅크·KB국민은행 PDF 및 우리은행 HTML, 카드용 우리카드 HTML, 스캔 PDF 차단, 행별 검토와 일괄 등록 |
+| 계획        | 반복 규칙, 계획 항목 생성, 계획과 거래/전표 추적                                                                             |
+| 운영 자산   | 보험, 부채와 상환 일정, 차량, 연료/정비 이력, 선택적 회계 연동                                                               |
+| 보고/판단   | 대시보드, 재무제표, 자금수단별 현황, 차기 이월, 기간 전망                                                                    |
+| 공개/검색   | 실제 운영 화면 기반 공개 홈, 한글 검색어 메타데이터, FAQ, robots/sitemap                                                     |
+| 화면 경험   | 데스크톱 표 화면, 모바일 카드 목록, 모바일 5/10/20개 단위 페이지 처리                                                        |
+| 오류 경험   | 사용자용 오류 메시지와 개발자용 진단 정보를 분리하고, 진단 정보는 기본 접힘 상태 제공                                        |
 
 상세 구현 범위는 [현재 구현 범위](./docs/CURRENT_CAPABILITIES.md)를 기준으로 확인합니다.
 
@@ -173,6 +174,8 @@ docs          제품, 도메인, 운영, 검증 문서
 
 ### 설치와 로컬 실행
 
+아래는 새 개발 DB에 설치하는 예시입니다. 기존 DB에서는 시드 실행 전에 대상과 계정 설정을 확인합니다. 같은 이메일의 기존 계정도 비밀번호와 권한 등이 바뀔 수 있습니다. [환경 설정](./ENVIRONMENT_SETUP.md)을 먼저 확인합니다.
+
 ```bash
 npm install
 npm run db:up
@@ -203,6 +206,7 @@ npm run docs:check
 
 ```bash
 npm run money:check
+npm run test:e2e:build:browser
 npm run test:e2e:smoke:build:browser
 npm run test:e2e
 npm run test:prisma
@@ -210,21 +214,24 @@ npm run audit:runtime
 npm run build
 ```
 
-- `npm run test:e2e`: 대표 브라우저 흐름을 확인합니다.
+- `npm run test:e2e:build:browser`는 CI와 같은 방식으로 프로덕션 빌드에서 전체 브라우저 테스트를 실행합니다. 대표 흐름만 확인할 때는 `npm run test:e2e:smoke:build:browser`를 사용합니다.
+- `npm run test:e2e`는 개발 서버에서 브라우저 테스트를 실행합니다.
 - `npm run test:prisma`: Docker 기반 MySQL에서 월 운영 흐름과 Prisma 경계를 확인합니다.
 - `npm run audit:runtime`: 배포 대상 런타임 의존성의 보안 기준을 확인합니다.
 
-회계 스키마 변경이 포함된 배포에서는 DB 백업과 쓰기 중지 후 아래 순서로 기존 데이터를 점검합니다. backfill과 repair는 기본적으로 dry-run이며 실제 적용에는 명시적 `--apply` 또는 확인 플래그가 필요합니다.
+회계 스키마 변경이 포함된 배포에서는 DB 백업과 쓰기 중지 후 아래 순서로 기존 데이터를 점검합니다. backfill은 `--apply`를 지정해야 변경을 적용합니다. 회계 점검은 `db:audit:accounting-integrity`를 사용합니다. `db:repair:accounting-integrity`에는 이미 `--apply`가 포함되어 있으며 사유와 확인 플래그가 모두 필요합니다.
 
 ```bash
 npm run db:backfill:accounting-master-data
 npm run db:backfill:accounting-master-data -- --apply
 npm run db:audit:posting-integrity -- --fail-on-findings
 npm run db:audit:accounting-integrity -- --fail-on-findings
-npm run db:repair:accounting-integrity -- --reason="배포 전 회계 정합성 보정" --confirm-official-snapshot-rewrite
+npm run db:repair:accounting-integrity -- --reason "배포 전 회계 정합성 보정" --confirm-official-snapshot-rewrite
 ```
 
+- 대상 장부를 제한하려면 `--ledger-id "장부 ID"`를 지정합니다. 생략하면 모든 장부가 대상입니다. 잘못된 옵션, 비어 있거나 중복된 ID 및 존재하지 않는 장부는 오류로 종료합니다. 장부를 지정한 복구에서는 전체 DB에 적용되는 마감 제약 조건을 추가하지 않습니다.
 - 기준 데이터 backfill은 표준 계정과목, 자금수단 연결, 카테고리 기본 매핑과 안전하게 판정 가능한 미확정 거래만 보정합니다.
+- 감사 명령에 `--fail-on-findings`를 지정하면 이상이 있을 때 종료 코드 2를 반환합니다. 거래 금액과 차변·대변이 불일치하거나 다른 기간에 원전표를 대체한 경우에는 별도 사본에서 해당 전표와 이월 내역을 검토합니다. 두 경우 모두 해당 장부의 자동 보정을 차단합니다.
 - 회계 repair는 장부 단위 트랜잭션으로 재산출 가능한 스냅샷만 갱신하며, 불균형 전표나 손상된 기간 연결이 발견되면 해당 장부를 변경하지 않습니다.
 - 확정된 카드 전표의 거래유형 불일치는 자동 재작성하지 않고 posting integrity 보고서에서 수동 정정 대상으로 분리합니다.
 

@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 
 export const journalEntryItemInclude =
   Prisma.validator<Prisma.JournalEntryInclude>()({
+    postedLiabilityRepayment: { select: { id: true } },
     sourceCollectedTransaction: {
       select: {
         id: true,

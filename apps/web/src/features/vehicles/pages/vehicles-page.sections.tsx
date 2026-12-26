@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import {
   Button,
   Chip,
@@ -228,6 +229,7 @@ export function VehiclesFleetSection({
   onFiltersChange: (filters: VehicleFleetFilters) => void;
   onCreateVehicle: () => void;
 }) {
+  const { canManage } = useWorkspaceAccess();
   return (
     <DataTableCard
       title="차량 기본 정보"
@@ -270,9 +272,17 @@ export function VehiclesFleetSection({
         </Stack>
       }
       rows={vehicles}
-      columns={vehicleColumns}
+      columns={
+        canManage
+          ? vehicleColumns
+          : vehicleColumns.filter((column) => column.field !== 'actions')
+      }
       actions={
-        <Button variant="contained" onClick={onCreateVehicle}>
+        <Button
+          variant="contained"
+          disabled={!canManage}
+          onClick={onCreateVehicle}
+        >
           차량 등록
         </Button>
       }
@@ -301,6 +311,7 @@ export function VehiclesFuelSection({
   onFiltersChange: (filters: VehicleFuelLogFilters) => void;
   onCreateFuelLog: (vehicleId?: string | null) => void;
 }) {
+  const { canManage } = useWorkspaceAccess();
   return (
     <DataTableCard
       title="주유 / 충전 기록"
@@ -348,14 +359,18 @@ export function VehiclesFuelSection({
         </Stack>
       }
       rows={fuelLogRows}
-      columns={fuelTableColumns}
+      columns={
+        canManage
+          ? fuelTableColumns
+          : fuelTableColumns.filter((column) => column.field !== 'actions')
+      }
       actions={
         <Button
           variant="contained"
           onClick={() => {
             onCreateFuelLog(vehicles[0]?.id ?? null);
           }}
-          disabled={vehicles.length === 0}
+          disabled={!canManage || vehicles.length === 0}
         >
           연료 기록 추가
         </Button>
@@ -388,6 +403,7 @@ export function VehiclesMaintenanceSection({
   onFiltersChange: (filters: VehicleMaintenanceLogFilters) => void;
   onCreateMaintenanceLog: (vehicleId?: string | null) => void;
 }) {
+  const { canManage } = useWorkspaceAccess();
   return (
     <DataTableCard
       title="정비 이력"
@@ -436,14 +452,20 @@ export function VehiclesMaintenanceSection({
         </Stack>
       }
       rows={maintenanceLogRows}
-      columns={maintenanceTableColumns}
+      columns={
+        canManage
+          ? maintenanceTableColumns
+          : maintenanceTableColumns.filter(
+              (column) => column.field !== 'actions'
+            )
+      }
       actions={
         <Button
           variant="contained"
           onClick={() => {
             onCreateMaintenanceLog(vehicles[0]?.id ?? null);
           }}
-          disabled={vehicles.length === 0}
+          disabled={!canManage || vehicles.length === 0}
         >
           정비 기록 추가
         </Button>

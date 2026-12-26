@@ -20,7 +20,11 @@ import type {
   UpdateAdminUserStatusRequest,
   UpdateAdminUserSystemAdminRequest
 } from '@personal-erp/contracts';
-import type { TenantStatus } from '@prisma/client';
+import type { Prisma, TenantStatus } from '@prisma/client';
+import {
+  assertAnotherActiveOwner,
+  lockOwnerPolicy
+} from './active-owner.policy';
 import type { RequiredWorkspaceContext } from '../../../../common/auth/required-workspace.util';
 import { getApiEnv } from '../../../../config/api-env';
 import { PrismaService } from '../../../../common/prisma/prisma.service';
@@ -243,24 +247,42 @@ export class AdminSystemService {
     userId: string,
     input: UpdateAdminUserStatusRequest
   ): Promise<AdminUserDetail> {
-    const user = await this.requireUser(userId);
     if (actor.id === userId && input.status !== 'ACTIVE') {
       throw new BadRequestException('자기 자신의 계정은 잠글 수 없습니다.');
     }
-
-    if (user.isSystemAdmin && input.status !== 'ACTIVE') {
-      await this.assertAnotherActiveSystemAdmin(userId);
-    }
-
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        status: input.status,
-        lockedReason:
-          input.status === 'ACTIVE' ? null : input.reason?.trim() || null,
-        lockedAt: input.status === 'ACTIVE' ? null : new Date()
-      }
-    });
+    await this.prisma.$transaction(
+      async (tx) => {
+        const user = await this.lockUserForAdminChange(tx, userId);
+        if (user.status === 'ACTIVE' && input.status !== 'ACTIVE') {
+          if (user.isSystemAdmin) {
+            await this.assertAnotherActiveSystemAdmin(tx, userId);
+          }
+          const owned = await tx.tenantMembership.findMany({
+            where: { userId, role: 'OWNER', status: 'ACTIVE' },
+            orderBy: { tenantId: 'asc' },
+            select: { id: true, tenantId: true }
+          });
+          for (const membership of owned) {
+            await lockOwnerPolicy(tx, membership.tenantId);
+            await assertAnotherActiveOwner(
+              tx,
+              membership.tenantId,
+              membership.id
+            );
+          }
+        }
+        await tx.user.update({
+          where: { id: userId },
+          data: {
+            status: input.status,
+            lockedReason:
+              input.status === 'ACTIVE' ? null : input.reason?.trim() || null,
+            lockedAt: input.status === 'ACTIVE' ? null : new Date()
+          }
+        });
+      },
+      { isolationLevel: 'ReadCommitted' }
+    );
 
     return this.findUserDetail(userId);
   }
@@ -292,21 +314,24 @@ export class AdminSystemService {
     userId: string,
     input: UpdateAdminUserSystemAdminRequest
   ): Promise<AdminUserDetail> {
-    const user = await this.requireUser(userId);
     if (actor.id === userId) {
       throw new BadRequestException(
         '자기 자신의 전체 관리자 권한은 변경할 수 없습니다.'
       );
     }
-
-    if (user.isSystemAdmin && !input.isSystemAdmin) {
-      await this.assertAnotherActiveSystemAdmin(userId);
-    }
-
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { isSystemAdmin: input.isSystemAdmin }
-    });
+    await this.prisma.$transaction(
+      async (tx) => {
+        const user = await this.lockUserForAdminChange(tx, userId);
+        if (user.isSystemAdmin && !input.isSystemAdmin) {
+          await this.assertAnotherActiveSystemAdmin(tx, userId);
+        }
+        await tx.user.update({
+          where: { id: userId },
+          data: { isSystemAdmin: input.isSystemAdmin }
+        });
+      },
+      { isolationLevel: 'ReadCommitted' }
+    );
 
     return this.findUserDetail(userId);
   }
@@ -576,8 +601,22 @@ export class AdminSystemService {
     };
   }
 
-  private async requireUser(userId: string) {
-    const user = await this.prisma.user.findUnique({
+  private async lockUserForAdminChange(
+    tx: Prisma.TransactionClient,
+    userId: string
+  ) {
+    await tx.$queryRaw`
+      SELECT id FROM User WHERE isSystemAdmin = TRUE OR id = ${userId}
+      ORDER BY id FOR UPDATE
+    `;
+    return this.requireUser(userId, tx);
+  }
+
+  private async requireUser(
+    userId: string,
+    client: Pick<Prisma.TransactionClient, 'user'> = this.prisma
+  ) {
+    const user = await client.user.findUnique({
       where: { id: userId },
       select: {
         id: true,
@@ -593,8 +632,11 @@ export class AdminSystemService {
     return user;
   }
 
-  private async assertAnotherActiveSystemAdmin(userId: string): Promise<void> {
-    const activeSystemAdminCount = await this.prisma.user.count({
+  private async assertAnotherActiveSystemAdmin(
+    tx: Prisma.TransactionClient,
+    userId: string
+  ): Promise<void> {
+    const activeSystemAdminCount = await tx.user.count({
       where: {
         id: { not: userId },
         isSystemAdmin: true,
@@ -782,8 +824,8 @@ export class AdminSystemService {
     timezone: string;
   } | null> {
     if (defaultLedgerId) {
-      const defaultLedger = await this.prisma.ledger.findUnique({
-        where: { id: defaultLedgerId },
+      const defaultLedger = await this.prisma.ledger.findFirst({
+        where: { id: defaultLedgerId, tenantId },
         select: {
           id: true,
           name: true,

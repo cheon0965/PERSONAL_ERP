@@ -2,6 +2,11 @@ import type {
   LiabilityAgreementItem,
   LiabilityRepaymentScheduleItem
 } from '@personal-erp/contracts';
+import type {
+  CollectedTransactionStatus,
+  JournalEntryStatus,
+  PlanItemStatus
+} from '@prisma/client';
 import {
   fromPrismaMoneyWon,
   type PrismaMoneyLike
@@ -52,13 +57,22 @@ export type LiabilityRepaymentScheduleRecord = {
   postedJournalEntryId: string | null;
   memo: string | null;
   agreement: {
+    status: LiabilityAgreementItem['status'];
     lenderName: string;
     productName: string;
   };
   linkedPlanItem?: {
+    status: PlanItemStatus;
+    periodId: string;
+    updatedAt: Date;
     matchedCollectedTransaction?: {
       id: string;
       title: string;
+      status: CollectedTransactionStatus;
+      postedJournalEntry: {
+        id: string;
+        status: JournalEntryStatus;
+      } | null;
     } | null;
   } | null;
   postedJournalEntry?: {
@@ -109,6 +123,7 @@ export function mapLiabilityRepaymentScheduleToItem(
     feeAmount: fromPrismaMoneyWon(record.feeAmount),
     totalAmount: fromPrismaMoneyWon(record.totalAmount),
     status: readEffectiveRepaymentStatus(record),
+    canRescheduleAfterReversal: Boolean(readReversedRepaymentPlan(record)),
     linkedPlanItemId: record.linkedPlanItemId,
     matchedCollectedTransactionId:
       record.linkedPlanItem?.matchedCollectedTransaction?.id ?? null,
@@ -118,6 +133,35 @@ export function mapLiabilityRepaymentScheduleToItem(
       record.postedJournalEntry?.id ?? record.postedJournalEntryId,
     postedJournalEntryNumber: record.postedJournalEntry?.entryNumber ?? null,
     memo: record.memo
+  };
+}
+
+// 정상 매칭과 역분개 직후의 일정은 모두 MATCHED다. 원거래와 원전표가
+// 함께 역분개 상태인 경우에만 기존 계획을 종료하고 일정을 다시 준비한다.
+export function readReversedRepaymentPlan(
+  record: LiabilityRepaymentScheduleRecord
+) {
+  const plan = record.linkedPlanItem;
+  const transaction = plan?.matchedCollectedTransaction;
+  const journal = transaction?.postedJournalEntry;
+  if (
+    record.status !== 'MATCHED' ||
+    record.agreement.status !== 'ACTIVE' ||
+    record.postedJournalEntryId ||
+    record.postedJournalEntry ||
+    !record.linkedPlanItemId ||
+    plan?.status !== 'MATCHED' ||
+    transaction?.status !== 'CORRECTED' ||
+    journal?.status !== 'REVERSED'
+  ) {
+    return null;
+  }
+  return {
+    planId: record.linkedPlanItemId,
+    periodId: plan.periodId,
+    updatedAt: plan.updatedAt,
+    transactionId: transaction.id,
+    journalId: journal.id
   };
 }
 

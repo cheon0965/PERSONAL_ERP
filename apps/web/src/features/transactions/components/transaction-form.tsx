@@ -59,7 +59,7 @@ export function TransactionForm({
         />
         {formState.referenceError ? (
           <QueryErrorAlert
-            title="자금수단 또는 카테고리 조회에 실패했습니다."
+            title="거래 입력에 필요한 기준 정보를 불러오지 못했습니다."
             error={formState.referenceError}
           />
         ) : null}
@@ -115,6 +115,7 @@ export function TransactionForm({
           form={formState.form}
           availableFundingAccounts={formState.availableFundingAccounts}
           filteredCategories={formState.filteredCategories}
+          transfer={formState.transfer}
           feedback={formState.feedback}
           includeReversalTypeOption={formState.selectedType === 'REVERSAL'}
           isBusy={formState.isBusy}

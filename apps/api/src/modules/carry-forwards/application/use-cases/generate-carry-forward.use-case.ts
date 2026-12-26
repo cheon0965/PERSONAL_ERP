@@ -9,7 +9,6 @@ import type {
   CarryForwardView,
   GenerateCarryForwardRequest
 } from '@personal-erp/contracts';
-import { addMoneyWon } from '@personal-erp/money';
 import { requireCurrentWorkspace } from '../../../../common/auth/required-workspace.util';
 import {
   readWorkspaceActorRef,
@@ -19,17 +18,13 @@ import { assertWorkspaceActionAllowed } from '../../../../common/auth/workspace-
 import { CarryForwardGenerationPort } from '../ports/carry-forward-generation.port';
 import { CarryForwardViewPort } from '../ports/carry-forward-view.port';
 import {
-  isCarryForwardAccount,
   readNextMonth,
   readPeriodBoundary
 } from '../../domain/carry-forward.policy';
 import {
-  buildCarryForwardReplaceReason,
-  CancelCarryForwardUseCase
-} from './cancel-carry-forward.use-case';
-import {
   assertAccountingEquationBalanced,
   assertClosingSnapshotIntegrity,
+  buildCarryForwardLines,
   summarizeAccountingEquationLines
 } from '../../../accounting-periods/public';
 
@@ -43,8 +38,7 @@ import {
 export class GenerateCarryForwardUseCase {
   constructor(
     private readonly carryForwardGenerationPort: CarryForwardGenerationPort,
-    private readonly carryForwardViewPort: CarryForwardViewPort,
-    private readonly cancelCarryForwardUseCase: CancelCarryForwardUseCase
+    private readonly carryForwardViewPort: CarryForwardViewPort
   ) {}
 
   async execute(
@@ -83,7 +77,7 @@ export class GenerateCarryForwardUseCase {
 
     // 이월 가능 여부는 원천 마감 스냅샷과 다음 월 상태를 함께 봐야 판단할 수 있다.
     // 포트에서 한 번에 읽어 정책 판단이 유스케이스 안에 모이도록 한다.
-    let generationContext =
+    const generationContext =
       await this.carryForwardGenerationPort.readGenerationContext(
         workspace.tenantId,
         workspace.ledgerId,
@@ -91,9 +85,8 @@ export class GenerateCarryForwardUseCase {
         nextYear,
         nextMonth
       );
-    let sourceClosingSnapshot = generationContext.sourceClosingSnapshot;
-    let existingRecord = generationContext.existingRecord;
-    let existingTargetPeriod = generationContext.existingTargetPeriod;
+    const { sourceClosingSnapshot, existingRecord, existingTargetPeriod } =
+      generationContext;
 
     if (!sourceClosingSnapshot) {
       throw validationError(
@@ -113,37 +106,15 @@ export class GenerateCarryForwardUseCase {
       throw conflictError('해당 운영 기간의 차기 이월이 이미 생성되었습니다.');
     }
 
-    // `replaceExisting`은 기존 이월을 먼저 취소한 뒤 새 이월을 만드는 경로다.
-    // 같은 기간에 두 개의 활성 이월 기준이 공존하지 않도록 취소 후 컨텍스트를 다시 읽는다.
-    if (existingRecord && input.replaceExisting) {
-      await this.cancelCarryForwardUseCase.cancelExistingByFromPeriod(
-        user,
-        sourcePeriod.id,
-        input.replaceReason ??
-          buildCarryForwardReplaceReason(sourcePeriod.year, sourcePeriod.month)
+    // 교체 대상은 생성 트랜잭션 안에서만 삭제한다. 재생성 실패 시 기존 이월을 보존한다.
+    if (existingRecord) {
+      assertWorkspaceActionAllowed(
+        workspace.membershipRole,
+        'carry_forward.cancel'
       );
-
-      generationContext =
-        await this.carryForwardGenerationPort.readGenerationContext(
-          workspace.tenantId,
-          workspace.ledgerId,
-          sourcePeriod.id,
-          nextYear,
-          nextMonth
-        );
-      sourceClosingSnapshot = generationContext.sourceClosingSnapshot;
-      existingRecord = generationContext.existingRecord;
-      existingTargetPeriod = generationContext.existingTargetPeriod;
-
-      if (!sourceClosingSnapshot) {
-        throw validationError(
-          '마감 스냅샷이 없는 기간에는 차기 이월을 생성할 수 없습니다.'
-        );
-      }
-
-      if (existingRecord) {
+      if (!existingTargetPeriod?.openingBalanceSnapshot) {
         throw conflictError(
-          '기존 차기 이월 취소 이후에도 차기 이월 기록이 남아 있습니다.'
+          '기존 차기 이월과 연결된 오프닝 잔액을 찾을 수 없습니다.'
         );
       }
     }
@@ -156,7 +127,7 @@ export class GenerateCarryForwardUseCase {
       );
     }
 
-    if (existingTargetPeriod?.openingBalanceSnapshot) {
+    if (existingTargetPeriod?.openingBalanceSnapshot && !existingRecord) {
       throw conflictError(
         `${monthLabel} 운영 기간에는 이미 오프닝 밸런스 스냅샷이 존재합니다.`
       );
@@ -164,66 +135,16 @@ export class GenerateCarryForwardUseCase {
 
     if (generationContext.targetOperationalUsageCount > 0) {
       throw conflictError(
-        '다음 운영 기간에 거래, 업로드, 전표 또는 마감 산출물이 있어 차기 이월을 생성할 수 없습니다.'
+        '다음 운영 기간에 계획, 거래, 업로드, 전표, 마감 산출물 또는 운영 메모가 있어 차기 이월을 생성할 수 없습니다.'
       );
     }
-
-    // 손익 계정은 다음 달 기초 잔액으로 넘어가지 않는다.
-    // 자산/부채/자본 계정만 이월해 다음 월 opening balance snapshot을 구성한다.
-    const carryableLines = sourceClosingSnapshot.lines.flatMap((line) => {
-      const accountSubjectKind = line.accountSubject.subjectKind;
-      return isCarryForwardAccount(accountSubjectKind)
-        ? [
-            {
-              accountSubjectId: line.accountSubjectId,
-              accountSubjectCode: line.accountSubject.code,
-              accountSubjectKind,
-              fundingAccountId: line.fundingAccountId,
-              balanceAmount: line.balanceAmount
-            }
-          ]
-        : [];
-    });
 
     const periodPnLAmount = sourceClosingSnapshot.periodPnLAmount;
-    if (periodPnLAmount !== 0) {
-      const netAssetsLineIndex = carryableLines.findIndex(
-        (line) =>
-          line.accountSubjectCode === '3100' &&
-          line.accountSubjectKind === 'EQUITY' &&
-          line.fundingAccountId === null
-      );
-
-      if (netAssetsLineIndex >= 0) {
-        const existingLine = carryableLines[netAssetsLineIndex]!;
-        const adjustedAmount = addMoneyWon(
-          existingLine.balanceAmount,
-          periodPnLAmount
-        );
-        if (adjustedAmount === 0) {
-          carryableLines.splice(netAssetsLineIndex, 1);
-        } else {
-          carryableLines[netAssetsLineIndex] = {
-            ...existingLine,
-            balanceAmount: adjustedAmount
-          };
-        }
-      } else {
-        if (!generationContext.netAssetsAccountSubject) {
-          throw validationError(
-            '당기손익 이월에 필요한 3100 순자산 계정과목을 찾을 수 없습니다.'
-          );
-        }
-
-        carryableLines.push({
-          accountSubjectId: generationContext.netAssetsAccountSubject.id,
-          accountSubjectCode: '3100',
-          accountSubjectKind: 'EQUITY',
-          fundingAccountId: null,
-          balanceAmount: periodPnLAmount
-        });
-      }
-    }
+    const carryableLines = buildCarryForwardLines({
+      closingLines: sourceClosingSnapshot.lines,
+      periodPnLAmount,
+      netAssetsAccountSubjectId: generationContext.netAssetsAccountSubject?.id
+    });
 
     assertAccountingEquationBalanced(
       summarizeAccountingEquationLines(
@@ -249,6 +170,7 @@ export class GenerateCarryForwardUseCase {
       nextMonth,
       nextPeriodBoundary,
       existingTargetPeriod,
+      replaceRecordId: existingRecord?.id ?? null,
       carryableLines: carryableLines.map((line) => ({
         accountSubjectId: line.accountSubjectId,
         fundingAccountId: line.fundingAccountId,

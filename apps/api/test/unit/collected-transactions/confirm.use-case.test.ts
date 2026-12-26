@@ -49,7 +49,14 @@ test('ConfirmCollectedTransactionUseCase rejects liability confirmations when re
       feeAmount: 0,
       totalAmount: 100000,
       postedJournalEntryId: null,
-      liabilityAccountSubjectId: 'sub-liability'
+      liabilityAccountSubject: {
+        id: 'sub-loan',
+        ledgerId: 'ledger-1',
+        subjectKind: 'LIABILITY',
+        isActive: true
+      },
+      interestExpenseCategory: null,
+      feeExpenseCategory: null
     }
   });
   const useCase = new ConfirmCollectedTransactionUseCase(
@@ -66,6 +73,41 @@ test('ConfirmCollectedTransactionUseCase rejects liability confirmations when re
       error.kind === 'conflict' &&
       error.message === '부채 상환 스케줄 상태 갱신에 실패했습니다.'
   );
+});
+
+test('An unmapped principal cannot fall back to card payable, while interest alone can post', async () => {
+  function confirm(principalAmount: number) {
+    const transaction = buildCollectedTransaction({
+      matchedPlanItemId: 'plan-1',
+      matchedLiabilityRepaymentSchedule: {
+        id: 'repayment-1',
+        principalAmount,
+        interestAmount: 100000 - principalAmount,
+        feeAmount: 0,
+        totalAmount: 100000,
+        postedJournalEntryId: null,
+        liabilityAccountSubject: null,
+        interestExpenseCategory: null,
+        feeExpenseCategory: null
+      }
+    });
+    return new ConfirmCollectedTransactionUseCase(
+      createConfirmStore({
+        collectedTransaction: transaction,
+        liabilityRepaymentUpdatedCount: 1
+      }) as never
+    ).execute(testUser, transaction.id);
+  }
+  await assert.rejects(
+    () => confirm(90000),
+    (error: unknown) =>
+      error instanceof AppError &&
+      error.kind === 'validation' &&
+      error.message === '원금 상환에 사용할 부채 계정을 지정해 주세요.'
+  );
+  const posted = await confirm(0);
+  assert.equal(posted.lines.length, 2);
+  assert.equal(posted.lines[0]?.debitAmount, 100000);
 });
 
 test('ConfirmCollectedTransactionUseCase allows ordinary matched plan confirmations without liability repayment updates', async () => {
@@ -91,6 +133,7 @@ function buildCollectedTransaction(
 ): ConfirmationCollectedTransaction {
   return {
     id: 'ctx-1',
+    updatedAt: new Date('2026-03-15T09:00:00.000Z'),
     ledgerId: 'ledger-1',
     occurredOn: new Date('2026-03-15T00:00:00.000Z'),
     title: 'Loan repayment',
@@ -135,7 +178,8 @@ function createConfirmStore(input: {
 }) {
   const subjectById = new Map([
     ['sub-asset', { code: '1010', name: 'Cash and deposits' }],
-    ['sub-liability', { code: '2100', name: 'Borrowings' }],
+    ['sub-liability', { code: '2100', name: 'Card payable' }],
+    ['sub-loan', { code: '2200', name: 'Borrowings' }],
     ['sub-income', { code: '4100', name: 'Income' }],
     ['sub-expense', { code: '5100', name: 'Expense' }]
   ]);
@@ -155,6 +199,7 @@ function createConfirmStore(input: {
     findActiveAccountSubjects: async () => [
       { id: 'sub-asset', code: '1010' },
       { id: 'sub-liability', code: '2100' },
+      { id: 'sub-loan', code: '2200' },
       { id: 'sub-income', code: '4100' },
       { id: 'sub-expense', code: '5100' }
     ],

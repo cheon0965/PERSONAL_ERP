@@ -1,3 +1,4 @@
+import { e2eNavigationTree } from './support/navigation-fixtures';
 import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 import type { CollectedTransactionItem } from '@personal-erp/contracts';
@@ -20,9 +21,6 @@ type LayoutSnapshot = {
   isScrollable: boolean;
   mainLeft: number;
 };
-
-const e2eRootApiRoutePattern =
-  /\/(auth|navigation|accounting-periods|funding-accounts|categories|reference-data|journal-entries|collected-transactions)(\/|$)/;
 
 test('keeps the app horizontally stable while common overlays are open', async ({
   page
@@ -82,7 +80,7 @@ test('keeps the app horizontally stable while common overlays are open', async (
   const handleApiRoute = async (route: Route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const path = normalizeE2EApiPath(url.pathname);
+    const path = url.pathname;
 
     if (path === '/api/auth/refresh' && request.method() === 'POST') {
       await route.fulfill({
@@ -100,7 +98,7 @@ test('keeps the app horizontally stable while common overlays are open', async (
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ items: [] })
+        body: JSON.stringify(e2eNavigationTree)
       });
       return;
     }
@@ -195,7 +193,6 @@ test('keeps the app horizontally stable while common overlays are open', async (
   };
 
   await page.route(e2eApiRoutePattern, handleApiRoute);
-  await page.route(e2eRootApiRoutePattern, handleApiRoute);
 
   await page.setViewportSize({ width: 1280, height: 420 });
   await page.goto('/transactions');
@@ -228,7 +225,7 @@ test('keeps the app horizontally stable while common overlays are open', async (
   expectStableLayout(beforeAccountPopover, await readLayoutSnapshot(page));
   await page.mouse.click(80, 260);
   await expect(page.locator('.MuiPopover-root')).toHaveCount(0);
-  await page.mouse.click(120, 300);
+  await expect(page).toHaveURL(/\/transactions(?:[?#].*)?$/);
   await expect
     .poll(() => page.evaluate(() => window.scrollY))
     .toBe(accountScrollY);
@@ -294,7 +291,9 @@ test('keeps the app horizontally stable while common overlays are open', async (
   const beforeMobileNavigation = await readLayoutSnapshot(page);
   await page.getByRole('button', { name: '메뉴 열기' }).click();
   await expect(page.getByRole('button', { name: '메뉴 닫기' })).toBeVisible();
-  await expect(page.getByText('표시할 메뉴가 없습니다.').last()).toBeVisible();
+  await expect(
+    page.locator('.MuiDrawer-paper:visible a[href="/transactions"]').last()
+  ).toBeVisible();
   expectStableLayout(beforeMobileNavigation, await readLayoutSnapshot(page));
   await page.getByRole('button', { name: '메뉴 닫기' }).click();
   await expect(page.getByRole('button', { name: '메뉴 닫기' })).toHaveCount(0);
@@ -315,10 +314,6 @@ async function readLayoutSnapshot(page: Page): Promise<LayoutSnapshot> {
       mainLeft: mainBox?.left ?? 0
     };
   });
-}
-
-function normalizeE2EApiPath(pathname: string) {
-  return pathname.startsWith('/api/') ? pathname : `/api${pathname}`;
 }
 
 async function expectNoDocumentHorizontalOverflow(page: Page): Promise<void> {

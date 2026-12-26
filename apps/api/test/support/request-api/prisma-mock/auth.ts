@@ -807,9 +807,37 @@ export function createAuthPrismaMock(
           role?: 'OWNER' | 'MANAGER' | 'EDITOR' | 'VIEWER';
           status?: 'ACTIVE' | 'INVITED' | 'SUSPENDED' | 'REMOVED';
           id?: { not?: string };
+          user?: { status?: string };
+          tenant?: {
+            status: { in: string[] };
+            ledgers: { some: { status: string; baseCurrency: string } };
+          };
         };
       }) => {
         return state.memberships.filter((candidate) => {
+          const filter = args.where?.tenant;
+          if (filter) {
+            const tenant = findTenant(candidate.tenantId);
+            const ledger = filter.ledgers.some;
+            if (
+              !tenant ||
+              !filter.status.in.includes(tenant.status) ||
+              !state.ledgers.some(
+                (item) =>
+                  item.tenantId === tenant.id &&
+                  item.status === ledger.status &&
+                  item.baseCurrency === ledger.baseCurrency
+              )
+            )
+              return false;
+          }
+          if (
+            args.where?.user?.status &&
+            (findUser({ id: candidate.userId })?.status ?? 'ACTIVE') !==
+              args.where.user.status
+          ) {
+            return false;
+          }
           const matchesId =
             !args.where?.id?.not || candidate.id !== args.where.id.not;
           return (

@@ -8,10 +8,7 @@ import type {
   FundingAccountItem
 } from '@personal-erp/contracts';
 import { formatWon } from '@/shared/lib/format';
-import {
-  accountingPeriodsQueryKey,
-  currentAccountingPeriodQueryKey
-} from '../api/accounting-periods.api';
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
 import {
   isBalanceSheetAccountSubject,
   readMembershipRoleLabel
@@ -28,6 +25,7 @@ export function buildAccountingPeriodsPageModel({
   accountSubjects,
   fundingAccounts,
   membershipRole,
+  canManage,
   periods,
   readiness,
   section,
@@ -37,6 +35,7 @@ export function buildAccountingPeriodsPageModel({
   accountSubjects: AccountSubjectItem[];
   fundingAccounts: FundingAccountItem[];
   membershipRole: MembershipRole;
+  canManage: boolean;
   periods: AccountingPeriodItem[];
   readiness: boolean;
   section: PeriodWorkspaceSection;
@@ -44,10 +43,9 @@ export function buildAccountingPeriodsPageModel({
   ledgerLabel: string;
 }) {
   const hasWorkspace = ledgerLabel !== '-';
-  const canOpenPeriodByRole =
-    membershipRole === 'OWNER' || membershipRole === 'MANAGER';
-  const canClosePeriod = membershipRole === 'OWNER';
-  const canReopenPeriod = membershipRole === 'OWNER';
+  const canOpenPeriodByRole = canManage;
+  const canClosePeriod = canManage && membershipRole === 'OWNER';
+  const canReopenPeriod = canClosePeriod;
   const isFirstPeriod = periods.length === 0;
   const openPeriod =
     periods.find((period) => period.status !== 'LOCKED') ?? null;
@@ -191,6 +189,12 @@ function readOpenPeriodBlockReason(input: {
   membershipRole: MembershipRole;
 }) {
   if (!input.canOpenPeriodByRole) {
+    if (
+      input.membershipRole === 'OWNER' ||
+      input.membershipRole === 'MANAGER'
+    ) {
+      return '월 운영을 시작하려면 사업장과 장부가 활성 상태여야 합니다.';
+    }
     return `월 운영 시작은 소유자 또는 관리자만 실행할 수 있습니다. 현재 역할은 ${readMembershipRoleLabel(input.membershipRole)} 입니다.`;
   }
 
@@ -561,10 +565,5 @@ export function buildPeriodOperationsSectionProps(
 export async function invalidateAccountingPeriodQueries(
   queryClient: QueryClient
 ) {
-  await queryClient.invalidateQueries({
-    queryKey: accountingPeriodsQueryKey
-  });
-  await queryClient.invalidateQueries({
-    queryKey: currentAccountingPeriodQueryKey
-  });
+  await invalidateWorkspaceQueries(queryClient, 'periods');
 }

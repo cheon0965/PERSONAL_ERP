@@ -361,3 +361,45 @@ test('POST /accounting-periods rolls back the opened period when opening snapsho
     await context.close();
   }
 });
+
+test('Opening preview and initial period creation reject incompatible funding account dimensions', async () => {
+  const context = await createRequestTestContext();
+  try {
+    const body = {
+      openingBalanceLines: [
+        {
+          accountSubjectId: 'as-1-1010',
+          fundingAccountId: 'acc-1',
+          balanceAmount: 20_000
+        },
+        {
+          accountSubjectId: 'as-1-3100',
+          fundingAccountId: 'acc-1',
+          balanceAmount: 20_000
+        }
+      ]
+    };
+    for (const [url, data] of [
+      ['/accounting-periods/opening-balance-preview', body],
+      [
+        '/accounting-periods',
+        { ...body, month: '2026-03', initializeOpeningBalance: true }
+      ]
+    ] as const) {
+      const response = await context.request(url, {
+        method: 'POST',
+        headers: context.authHeaders(),
+        body: data
+      });
+      assert.equal(response.status, 400);
+      assert.match(
+        (response.body as { message: string }).message,
+        /자금수단과 일치하지 않습니다/
+      );
+    }
+    assert.equal(context.state.accountingPeriods.length, 0);
+    assert.equal(context.state.openingBalanceSnapshots.length, 0);
+  } finally {
+    await context.close();
+  }
+});

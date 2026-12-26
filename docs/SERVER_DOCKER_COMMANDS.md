@@ -26,7 +26,9 @@ API_PUBLISHED_PORT=4100
 WEB_PUBLISHED_PORT=3100
 ```
 
-주의: `NEXT_PUBLIC_API_BASE_URL`은 Web 이미지 빌드 시점에 박힙니다. 이 값을 바꾼 뒤에는 Web 이미지를 다시 빌드하고 push/pull해야 합니다.
+Web 컨테이너에는 공개 설정만 지정합니다. API, MySQL 등의 비밀값이 있는 전체 환경 파일은 전달하지 않습니다.
+
+`NEXT_PUBLIC_API_BASE_URL`은 Web 이미지 빌드 시점에 박힙니다. 이 값을 바꾼 뒤에는 Web 이미지를 다시 빌드하고 push/pull해야 합니다.
 
 ## 1. 이미지 받기
 
@@ -97,7 +99,7 @@ docker rm -f personal-erp-api
 ```
 
 ```powershell
-docker run -d --name personal-erp-api --network personal-erp -p 4100:4100 `
+docker run -d --name personal-erp-api --network personal-erp -p 127.0.0.1:4100:4100 `
   --env-file "C:\secrets\personal-erp\.deploy\compose.env" `
   -e NODE_ENV=production `
   -e PORT=4100 `
@@ -116,11 +118,13 @@ Invoke-WebRequest http://127.0.0.1:4100/api/health/ready
 
 새 DB에는 마이그레이션만으로 데모 계정이 생기지 않습니다. API 컨테이너가 떠 있는 상태에서 seed를 한 번 실행합니다.
 
+실행 전 대상 DB와 `DEMO_EMAIL`을 확인합니다. 기존 DB에서는 `--reset` 없이도 데모 계정의 비밀번호가 바뀝니다. `INITIAL_ADMIN_EMAIL`과 `INITIAL_ADMIN_PASSWORD`를 설정하면 해당 이메일의 기존 계정도 비밀번호가 갱신되고 전역 관리자 권한을 받습니다.
+
 ```powershell
-docker exec personal-erp-api node apps/api/dist/apps/api/prisma/seed.js --reset
+docker exec personal-erp-api node apps/api/dist/apps/api/prisma/seed.js
 ```
 
-성공하면 데모 계정은 아래 값으로 로그인할 수 있습니다.
+`DEMO_EMAIL`이 기본값이면 아래 정보로 로그인합니다. 별도 값을 설정했다면 해당 이메일을 사용합니다.
 
 ```text
 demo@example.com
@@ -133,7 +137,7 @@ API 컨테이너를 띄우기 전 seed만 따로 실행해야 한다면 아래 o
 docker run --rm --network personal-erp `
   --env-file "C:\secrets\personal-erp\.deploy\compose.env" `
   cheon0965/personal-erp-api:latest `
-  node apps/api/dist/apps/api/prisma/seed.js --reset
+  node apps/api/dist/apps/api/prisma/seed.js
 ```
 
 ## 7. 프런트엔드 Web 서버 실행
@@ -143,8 +147,9 @@ docker rm -f personal-erp-web
 ```
 
 ```powershell
-docker run -d --name personal-erp-web --network personal-erp -p 3100:3100 `
-  --env-file "C:\secrets\personal-erp\.deploy\compose.env" `
+docker run -d --name personal-erp-web --network personal-erp -p 127.0.0.1:3100:3100 `
+  -e NEXT_PUBLIC_API_BASE_URL=https://personalerp.theworkpc.com/api `
+  -e NEXT_PUBLIC_ENABLE_DEMO_FALLBACK=false `
   -e NODE_ENV=production `
   -e PORT=3100 `
   -e HOSTNAME=0.0.0.0 `
@@ -251,21 +256,24 @@ docker run --name personal-erp-migrate --network personal-erp `
   --env-file "C:\secrets\personal-erp\.deploy\compose.env" `
   cheon0965/personal-erp-migrate:latest
 
-docker run -d --name personal-erp-api --network personal-erp -p 4100:4100 `
+docker run -d --name personal-erp-api --network personal-erp -p 127.0.0.1:4100:4100 `
   --env-file "C:\secrets\personal-erp\.deploy\compose.env" `
   -e NODE_ENV=production `
   -e PORT=4100 `
   cheon0965/personal-erp-api:latest
 
-docker run -d --name personal-erp-web --network personal-erp -p 3100:3100 `
-  --env-file "C:\secrets\personal-erp\.deploy\compose.env" `
+docker run -d --name personal-erp-web --network personal-erp -p 127.0.0.1:3100:3100 `
+  -e NEXT_PUBLIC_API_BASE_URL=https://personalerp.theworkpc.com/api `
+  -e NEXT_PUBLIC_ENABLE_DEMO_FALLBACK=false `
   -e NODE_ENV=production `
   -e PORT=3100 `
   -e HOSTNAME=0.0.0.0 `
   cheon0965/personal-erp-web:latest
 ```
 
-데모 데이터가 없거나 초기화가 필요할 때만 seed를 다시 실행합니다.
+데모 데이터를 처음 넣을 때는 6절의 명령을 사용합니다. 아래 `--reset` 명령은 기존 데모를 초기화할 때만 실행합니다.
+
+이 명령은 `DEMO_EMAIL` 계정과 그 계정만 멤버로 등록된 사업장을 삭제하고 데모 데이터를 다시 만듭니다. 다른 멤버가 있는 사업장은 삭제하지 않습니다. 6절의 초기 관리자 비밀번호와 권한 갱신도 동일하게 적용됩니다.
 
 ```powershell
 docker exec personal-erp-api node apps/api/dist/apps/api/prisma/seed.js --reset

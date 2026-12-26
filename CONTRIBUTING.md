@@ -60,7 +60,7 @@
 ## 비밀정보 규칙
 
 - `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` 같은 비밀값은 저장소 밖 SECRET 폴더에 둡니다.
-- 현재 문서의 기본 SECRET 폴더 예시는 루트 [`.secret-dir.local`](./.secret-dir.local) 에 정의된 `C:\secrets\personal-erp` 입니다.
+- [경로 설정 예시](./env-examples/secret-dir.local.example)를 저장소 루트의 `.secret-dir.local`로 복사하고 SECRET 폴더의 실제 경로를 지정합니다. 기본 예시는 `C:\secrets\personal-erp`입니다.
 - 실제 기준 파일은 `C:\secrets\personal-erp\api.env`, `C:\secrets\personal-erp\web.env` 입니다.
 - `.secret-dir.local`에는 `PERSONAL_ERP_SECRET_DIR` 경로만 기록합니다.
 - macOS/Linux에서는 같은 의미의 절대 경로를 사용하고, 자세한 예시는 `README.md`와 `ENVIRONMENT_SETUP.md`를 기준으로 맞춥니다.

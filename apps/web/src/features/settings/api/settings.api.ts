@@ -55,8 +55,7 @@ export function updateWorkspaceSettings(
       tenant: {
         ...fallback.tenant,
         name: input.tenantName,
-        slug: input.tenantSlug,
-        status: input.tenantStatus
+        slug: input.tenantSlug
       },
       ledger: {
         ...fallback.ledger,

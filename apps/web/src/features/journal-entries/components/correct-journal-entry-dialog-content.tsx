@@ -36,6 +36,7 @@ import {
   buildCorrectJournalEntryFallbackItem,
   correctJournalEntry
 } from '../api/journal-entries.api';
+import { readJournalAdjustmentEligibility } from '../model/journal-entry-adjustment-eligibility';
 import {
   buildCorrectionDefaultValues,
   createEmptyCorrectionLine,
@@ -157,7 +158,12 @@ export function CorrectJournalEntryDialogContent({
   const referenceError =
     accountSubjectsQuery.error ?? fundingAccountsQuery.error ?? null;
   const linesMessage = readLinesErrorMessage(form.formState.errors.lines);
+  const { canCorrect } = readJournalAdjustmentEligibility(
+    entry,
+    adjustmentPeriod
+  );
   const canSubmit =
+    canCorrect &&
     journalWritablePeriods.length > 0 &&
     !referenceError &&
     accountSubjects.length > 0 &&
@@ -177,13 +183,14 @@ export function CorrectJournalEntryDialogContent({
           return;
         }
 
-        if (
-          !findAccountingPeriodForDate(journalWritablePeriods, values.entryDate)
-        ) {
+        const target = findAccountingPeriodForDate(
+          journalWritablePeriods,
+          values.entryDate
+        );
+        if (!canCorrect || !target || target.id !== adjustmentPeriod?.id) {
           setFeedback({
             severity: 'error',
-            message:
-              '정정 전표 일자는 최신 전표 입력 가능월 안에 있어야 합니다.'
+            message: '원전표와 같은 운영 월의 날짜를 선택해 주세요.'
           });
           return;
         }
@@ -206,10 +213,15 @@ export function CorrectJournalEntryDialogContent({
           <Alert severity="warning" variant="outlined">
             전표 입력 가능한 운영 기간이 없어 정정 전표를 시작할 수 없습니다.
           </Alert>
+        ) : !canCorrect ? (
+          <Alert severity="warning" variant="outlined">
+            원전표가 속한 운영 월에만 정정할 수 있습니다. 이전 월의 전표를
+            취소하려면 반전 전표를 사용하세요.
+          </Alert>
         ) : (
           <Alert severity="info" variant="outlined">
-            {entry.entryNumber} 전표를 기준으로 {adjustmentPeriod?.monthLabel}{' '}
-            운영 기간을 기본 기준으로 정정 전표를 만듭니다.
+            {entry.entryNumber} 원전표와 같은 {adjustmentPeriod?.monthLabel}에
+            정정 전표를 만듭니다.
           </Alert>
         )}
         {referenceError ? (
@@ -234,11 +246,7 @@ export function CorrectJournalEntryDialogContent({
               error={Boolean(form.formState.errors.entryDate)}
               helperText={
                 form.formState.errors.entryDate?.message ??
-                (journalWritablePeriods.length > 1
-                  ? '최신 전표 입력 가능월 안에서만 정정할 수 있습니다.'
-                  : adjustmentPeriod
-                    ? `${adjustmentPeriod.monthLabel} 최신 전표 입력 가능월 안에서만 정정할 수 있습니다.`
-                    : '전표 입력 가능한 운영 기간이 필요합니다.')
+                '원전표와 같은 운영 월의 날짜를 선택해 주세요.'
               }
               {...form.register('entryDate')}
             />

@@ -202,19 +202,27 @@ export class OperationsConsoleCommandService {
           }
         }
       }),
-      this.prisma.workspaceAuditEvent.findMany({
-        where: {
-          tenantId,
-          action: 'operations_export.run',
-          result: 'SUCCESS',
-          resourceType: 'operations_export'
-        },
-        take: 50
-      })
+      Promise.all(
+        exportScopes.map((resourceId) =>
+          this.prisma.workspaceAuditEvent.findMany({
+            where: {
+              tenantId,
+              ledgerId,
+              action: 'operations_export.run',
+              result: 'SUCCESS',
+              resourceType: 'operations_export',
+              resourceId
+            },
+            select: { resourceId: true, occurredAt: true },
+            orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+            take: 1
+          })
+        )
+      )
     ]);
     const latestExportedAtByScope = new Map<string, string>();
 
-    for (const event of exportAuditEvents) {
+    for (const event of exportAuditEvents.flat()) {
       if (!isExportScope(event.resourceId)) {
         continue;
       }

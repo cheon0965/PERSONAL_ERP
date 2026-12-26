@@ -182,6 +182,22 @@ test('ListRecurringRulesUseCase maps stored rules into the shared response shape
   ]);
 });
 
+test('prepareRecurringRuleSchedule rejects a reversed range and accepts an inclusive end date', () => {
+  assert.throws(
+    () =>
+      prepareRecurringRuleSchedule({
+        startDate: '2026-03-11',
+        endDate: '2026-03-10'
+      }),
+    /종료일은 시작일보다 빠를 수 없습니다/
+  );
+  const sameDay = prepareRecurringRuleSchedule({
+    startDate: '2026-03-11',
+    endDate: '2026-03-11'
+  });
+  assert.deepEqual(sameDay.startDate, sameDay.endDate);
+});
+
 test('prepareRecurringRuleSchedule keeps the initial recurrence policy intentionally small', () => {
   assert.deepEqual(
     prepareRecurringRuleSchedule({

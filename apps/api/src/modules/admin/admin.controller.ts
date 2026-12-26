@@ -13,6 +13,7 @@ import {
   Req
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { WorkspaceWriteScope } from '../../common/auth/workspace-write.policy';
 import { AuthenticatedUser } from '../../common/auth/authenticated-user.interface';
 import { CurrentSessionId } from '../../common/auth/current-session-id.decorator';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
@@ -56,6 +57,7 @@ import { UpdateTenantMemberStatusDto } from './dto/update-tenant-member-status.d
 
 @ApiTags('admin')
 @ApiBearerAuth()
+@WorkspaceWriteScope('system')
 @Controller('admin')
 export class AdminController {
   constructor(
@@ -585,6 +587,7 @@ export class AdminController {
     return tree;
   }
 
+  @WorkspaceWriteScope('workspace')
   @Patch('navigation/:menuItemId')
   async updateNavigationItem(
     @Req() request: RequestWithContext,

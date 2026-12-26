@@ -59,91 +59,109 @@ export class PrismaReopenAccountingPeriodLifecycle {
 
     assertAccountingPeriodCanBeReopened(period.status);
 
-    // 차기 이월이나 다음 월 오프닝 스냅샷이 이미 이어져 있으면 재오픈이 다음 달 기준을
-    // 깨뜨릴 수 있다. 먼저 후속 산출물이 없는지 확인해 월별 연결성을 보호한다.
-    const { nextYear, nextMonth } = readNextAccountingPeriodBoundary(
-      period.year,
-      period.month
-    );
-    const [existingCarryForwardRecord, nextPeriod] = await Promise.all([
-      this.prisma.carryForwardRecord.findFirst({
-        where: {
-          tenantId: workspace.tenantId,
-          ledgerId: workspace.ledgerId,
-          fromPeriodId: period.id
-        },
-        select: {
-          id: true,
-          toPeriodId: true
-        }
-      }),
-      this.prisma.accountingPeriod.findFirst({
-        where: {
-          tenantId: workspace.tenantId,
-          ledgerId: workspace.ledgerId,
-          year: nextYear,
-          month: nextMonth
-        },
-        select: {
-          id: true,
-          year: true,
-          month: true,
-          status: true,
-          openingBalanceSnapshot: {
-            select: {
-              sourceKind: true
-            }
-          }
-        }
-      })
-    ]);
-
-    assertAccountingPeriodCanBeReopenedWithoutDependents({
-      carryForwardRecordId: existingCarryForwardRecord?.id ?? null,
-      nextOpeningBalanceSourceKind:
-        nextPeriod?.openingBalanceSnapshot?.sourceKind ?? null
-    });
-
-    const latestPeriod = await this.prisma.accountingPeriod.findFirst({
-      where: {
-        tenantId: workspace.tenantId,
-        ledgerId: workspace.ledgerId
-      },
-      select: {
-        id: true,
-        year: true,
-        month: true
-      },
-      orderBy: [{ year: 'desc' }, { month: 'desc' }]
-    });
-
-    // 과거 잠금월을 임의로 재오픈하면 최신 진행월 정책이 깨진다.
-    // 다만 바로 다음 최신 OPEN 월이 아직 완전히 비어 있으면 사용자가 실수로
-    // 먼저 열어 둔 월을 함께 되돌리고 대상 마감월을 다시 열 수 있다.
-    let latestSuccessorRollback: LatestSuccessorPeriodRollback | null = null;
-    if (latestPeriod && latestPeriod.id !== period.id) {
-      latestSuccessorRollback =
-        await readLatestSuccessorPeriodRollbackCandidate(this.prisma, {
-          tenantId: workspace.tenantId,
-          ledgerId: workspace.ledgerId,
-          sourcePeriod: period,
-          latestPeriod,
-          nextPeriod
-        });
-
-      if (!latestSuccessorRollback) {
-        throw conflictError(
-          `최근 운영 월 ${formatYearMonth(latestPeriod.year, latestPeriod.month)}이 이미 존재해 ${formatYearMonth(period.year, period.month)}은 재오픈할 수 없습니다. 운영 중에는 하나의 최신 진행월만 열어 둡니다.`
-        );
-      }
-    }
-
     const reason = normalizeOptionalText(input.reason);
     if (!reason) {
       throw validationError('재오픈 사유를 입력해 주세요.');
     }
 
     const createdStatusHistory = await this.prisma.$transaction(async (tx) => {
+      // 원천 기간을 먼저 선점한다. 후속 이월과 산출물 확인도 같은 트랜잭션에서 수행한다.
+      const claim = await tx.accountingPeriod.updateMany({
+        where: {
+          id: period.id,
+          tenantId: workspace.tenantId,
+          ledgerId: workspace.ledgerId,
+          status: AccountingPeriodStatus.LOCKED
+        },
+        data: { status: AccountingPeriodStatus.OPEN, lockedAt: null }
+      });
+      if (claim.count !== 1) {
+        throw conflictError('운영 기간 상태가 변경되어 재오픈할 수 없습니다.');
+      }
+
+      // 차기 이월이나 다음 월 오프닝 스냅샷이 이미 이어져 있으면 재오픈이 다음 달 기준을
+      // 깨뜨릴 수 있다. 먼저 후속 산출물이 없는지 확인해 월별 연결성을 보호한다.
+      const { nextYear, nextMonth } = readNextAccountingPeriodBoundary(
+        period.year,
+        period.month
+      );
+      // 재오픈 중 빈 차월에 자료가 생성되지 않도록 일반 조회보다 먼저 잠근다.
+      await tx.$queryRaw`SELECT id FROM AccountingPeriod WHERE tenantId = ${workspace.tenantId}
+      AND ledgerId = ${workspace.ledgerId} AND year = ${nextYear} AND month = ${nextMonth}
+      FOR UPDATE`;
+      const [existingCarryForwardRecord, nextPeriod] = await Promise.all([
+        tx.carryForwardRecord.findFirst({
+          where: {
+            tenantId: workspace.tenantId,
+            ledgerId: workspace.ledgerId,
+            fromPeriodId: period.id
+          },
+          select: {
+            id: true,
+            toPeriodId: true
+          }
+        }),
+        tx.accountingPeriod.findFirst({
+          where: {
+            tenantId: workspace.tenantId,
+            ledgerId: workspace.ledgerId,
+            year: nextYear,
+            month: nextMonth
+          },
+          select: {
+            id: true,
+            year: true,
+            month: true,
+            status: true,
+            openingBalanceSnapshot: {
+              select: {
+                sourceKind: true
+              }
+            }
+          }
+        })
+      ]);
+
+      assertAccountingPeriodCanBeReopenedWithoutDependents({
+        carryForwardRecordId: existingCarryForwardRecord?.id ?? null,
+        nextOpeningBalanceSourceKind:
+          nextPeriod?.openingBalanceSnapshot?.sourceKind ?? null
+      });
+
+      const latestPeriod = await tx.accountingPeriod.findFirst({
+        where: {
+          tenantId: workspace.tenantId,
+          ledgerId: workspace.ledgerId
+        },
+        select: {
+          id: true,
+          year: true,
+          month: true
+        },
+        orderBy: [{ year: 'desc' }, { month: 'desc' }]
+      });
+
+      // 과거 잠금월을 임의로 재오픈하면 최신 진행월 정책이 깨진다.
+      // 다만 바로 다음 최신 OPEN 월이 아직 완전히 비어 있으면 사용자가 실수로
+      // 먼저 열어 둔 월을 함께 되돌리고 대상 마감월을 다시 열 수 있다.
+      let latestSuccessorRollback: LatestSuccessorPeriodRollback | null = null;
+      if (latestPeriod && latestPeriod.id !== period.id) {
+        latestSuccessorRollback =
+          await readLatestSuccessorPeriodRollbackCandidate(tx, {
+            tenantId: workspace.tenantId,
+            ledgerId: workspace.ledgerId,
+            sourcePeriod: period,
+            latestPeriod,
+            nextPeriod
+          });
+
+        if (!latestSuccessorRollback) {
+          throw conflictError(
+            `최근 운영 월 ${formatYearMonth(latestPeriod.year, latestPeriod.month)}이 이미 존재해 ${formatYearMonth(period.year, period.month)}은 재오픈할 수 없습니다. 운영 중에는 하나의 최신 진행월만 열어 둡니다.`
+          );
+        }
+      }
+
       if (latestSuccessorRollback) {
         await rollbackLatestSuccessorPeriod(tx, {
           tenantId: workspace.tenantId,
@@ -153,8 +171,7 @@ export class PrismaReopenAccountingPeriodLifecycle {
         });
       }
 
-      // 재오픈은 "마감 이전 상태로 되돌리는" 작업이다. 공식 보고 산출물과
-      // 마감 스냅샷을 먼저 제거한 뒤 기간 상태를 OPEN으로 돌린다.
+      // 재오픈이 확정되면 잠금 기준의 공식 보고서와 마감 스냅샷을 함께 제거한다.
       await tx.financialStatementSnapshot.deleteMany({
         where: {
           tenantId: workspace.tenantId,
@@ -168,16 +185,6 @@ export class PrismaReopenAccountingPeriodLifecycle {
           tenantId: workspace.tenantId,
           ledgerId: workspace.ledgerId,
           periodId: period.id
-        }
-      });
-
-      await tx.accountingPeriod.update({
-        where: {
-          id: period.id
-        },
-        data: {
-          status: AccountingPeriodStatus.OPEN,
-          lockedAt: null
         }
       });
 

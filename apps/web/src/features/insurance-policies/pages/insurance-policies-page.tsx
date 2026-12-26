@@ -1,5 +1,7 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Stack } from '@mui/material';
@@ -40,6 +42,7 @@ type InsurancePolicyDrawerState =
   | null;
 
 export function InsurancePoliciesPage() {
+  const { canManage } = useWorkspaceAccess();
   const queryClient = useQueryClient();
   const { notifySuccess } = useAppNotification();
   const [feedback, setFeedback] = React.useState<SubmitFeedback>(null);
@@ -103,13 +106,7 @@ export function InsurancePoliciesPage() {
       );
 
       if (!webRuntime.demoFallbackEnabled) {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: insurancePoliciesQueryKey
-          }),
-          queryClient.invalidateQueries({ queryKey: ['recurring-rules'] }),
-          queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
-        ]);
+        await invalidateWorkspaceQueries(queryClient, 'recurring');
       }
     },
     onError: (mutationError) => {
@@ -202,7 +199,7 @@ export function InsurancePoliciesPage() {
     }
 
     setFeedback(null);
-    void deleteMutation.mutateAsync(deleteTarget);
+    deleteMutation.mutate(deleteTarget);
   }, [deleteMutation, deleteTarget]);
 
   const handleFormCompleted = React.useCallback(
@@ -261,6 +258,7 @@ export function InsurancePoliciesPage() {
         ]}
         primaryActionLabel="보험 계약 등록"
         primaryActionOnClick={handleCreateOpen}
+        primaryActionDisabled={!canManage}
         secondaryActionLabel="반복 규칙 보기"
         secondaryActionHref="/recurring"
       />
@@ -292,7 +290,11 @@ export function InsurancePoliciesPage() {
           />
         }
         rows={filteredData}
-        columns={columns}
+        columns={
+          canManage
+            ? columns
+            : columns.filter((column) => column.field !== 'actions')
+        }
       />
 
       <InsurancePolicyDrawer

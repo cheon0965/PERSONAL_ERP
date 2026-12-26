@@ -18,6 +18,7 @@ import {
   type Prisma
 } from '@prisma/client';
 import { PrismaService } from '../../../common/prisma/prisma.service';
+import { lockCollectingPeriod } from '../../accounting-periods/public';
 import { normalizeCaseInsensitiveText } from '../../../common/utils/normalize-unique-key.util';
 import {
   assertCollectedTransactionCanBeDeleted,
@@ -45,6 +46,7 @@ type VehicleLogAccountingLinkWrite = {
 
 type LinkedCollectedTransactionRecord = {
   id: string;
+  periodId: string | null;
   matchedPlanItemId: string | null;
   status: CollectedTransactionStatus;
   postedJournalEntry: {
@@ -638,11 +640,13 @@ export class VehiclesRepository {
       accountingLink: VehicleLogAccountingLinkWrite;
     }
   ) {
-    await this.assertCollectedTransactionReferencesInWorkspace(tx, {
-      workspace: input.workspace,
-      fundingAccountId: input.accountingLink.fundingAccountId,
-      categoryId: input.accountingLink.categoryId
-    });
+    const fundingAccount =
+      await this.assertCollectedTransactionReferencesInWorkspace(tx, {
+        workspace: input.workspace,
+        periodId: input.accountingLink.periodId,
+        fundingAccountId: input.accountingLink.fundingAccountId,
+        categoryId: input.accountingLink.categoryId
+      });
 
     // 차량 연동 거래는 차량 화면이 소유한 수집 거래다.
     // 전표 확정 전까지만 차량 로그 변경과 함께 자동 수정/삭제할 수 있다.
@@ -655,7 +659,7 @@ export class VehiclesRepository {
     const ledgerTransactionTypeId = await this.findLedgerTransactionTypeIdInTx(
       tx,
       input.workspace,
-      'EXPENSE'
+      fundingAccount.type
     );
 
     const created = await tx.collectedTransaction.create({
@@ -695,16 +699,26 @@ export class VehiclesRepository {
       accountingLink: VehicleLogAccountingLinkWrite;
     }
   ) {
-    await this.assertCollectedTransactionReferencesInWorkspace(tx, {
-      workspace: input.workspace,
-      fundingAccountId: input.accountingLink.fundingAccountId,
-      categoryId: input.accountingLink.categoryId
-    });
-
     const current = await this.findLinkedCollectedTransactionInTx(tx, {
       workspace: input.workspace,
       collectedTransactionId: input.collectedTransactionId
     });
+    if (
+      current.periodId &&
+      current.periodId !== input.accountingLink.periodId
+    ) {
+      await lockCollectingPeriod(tx, {
+        ...input.workspace,
+        periodId: current.periodId
+      });
+    }
+    const fundingAccount =
+      await this.assertCollectedTransactionReferencesInWorkspace(tx, {
+        workspace: input.workspace,
+        periodId: input.accountingLink.periodId,
+        fundingAccountId: input.accountingLink.fundingAccountId,
+        categoryId: input.accountingLink.categoryId
+      });
 
     // 이미 전표가 연결된 거래는 차량 화면에서 수정하지 않는다.
     // 회계 확정 이후의 변경은 전표 반전/정정 경로로 남겨야 감사 추적이 가능하다.
@@ -722,12 +736,13 @@ export class VehiclesRepository {
     const ledgerTransactionTypeId = await this.findLedgerTransactionTypeIdInTx(
       tx,
       input.workspace,
-      'EXPENSE'
+      fundingAccount.type
     );
 
     const result = await tx.collectedTransaction.updateMany({
       where: {
         id: input.collectedTransactionId,
+        periodId: current.periodId,
         tenantId: input.workspace.tenantId,
         ledgerId: input.workspace.ledgerId,
         status: {
@@ -776,10 +791,17 @@ export class VehiclesRepository {
       postingStatus: mapCollectedTransactionPostingStatus(current.status),
       postedJournalEntryId: current.postedJournalEntry?.id ?? null
     });
+    if (current.periodId) {
+      await lockCollectingPeriod(tx, {
+        ...input.workspace,
+        periodId: current.periodId
+      });
+    }
 
     const result = await tx.collectedTransaction.deleteMany({
       where: {
         id: input.collectedTransactionId,
+        periodId: current.periodId,
         tenantId: input.workspace.tenantId,
         ledgerId: input.workspace.ledgerId,
         status: {
@@ -825,6 +847,7 @@ export class VehiclesRepository {
       },
       select: {
         id: true,
+        periodId: true,
         matchedPlanItemId: true,
         status: true,
         postedJournalEntry: {
@@ -846,19 +869,26 @@ export class VehiclesRepository {
     tx: Prisma.TransactionClient,
     input: {
       workspace: VehicleWorkspaceScope;
+      periodId: string;
       fundingAccountId: string;
       categoryId: string | null;
     }
   ) {
+    await lockCollectingPeriod(tx, {
+      ...input.workspace,
+      periodId: input.periodId
+    });
     const [fundingAccount, category] = await Promise.all([
       tx.account.findFirst({
         where: {
           id: input.fundingAccountId,
           tenantId: input.workspace.tenantId,
-          ledgerId: input.workspace.ledgerId
+          ledgerId: input.workspace.ledgerId,
+          status: FundingAccountStatus.ACTIVE
         },
         select: {
-          id: true
+          id: true,
+          type: true
         }
       }),
       input.categoryId
@@ -866,7 +896,9 @@ export class VehiclesRepository {
             where: {
               id: input.categoryId,
               tenantId: input.workspace.tenantId,
-              ledgerId: input.workspace.ledgerId
+              ledgerId: input.workspace.ledgerId,
+              kind: CategoryKind.EXPENSE,
+              isActive: true
             },
             select: {
               id: true
@@ -882,18 +914,22 @@ export class VehiclesRepository {
     if (input.categoryId && !category) {
       throw new NotFoundException('선택한 카테고리를 찾을 수 없습니다.');
     }
+    return fundingAccount;
   }
 
   private async findLedgerTransactionTypeIdInTx(
     tx: Prisma.TransactionClient,
     workspace: VehicleWorkspaceScope,
-    type: 'EXPENSE'
+    fundingAccountType: 'BANK' | 'CASH' | 'CARD'
   ) {
     const ledgerTransactionType = await tx.ledgerTransactionType.findFirst({
       where: {
         tenantId: workspace.tenantId,
         ledgerId: workspace.ledgerId,
-        code: mapCollectedTransactionTypeToLedgerTransactionCode(type),
+        code: mapCollectedTransactionTypeToLedgerTransactionCode(
+          'EXPENSE',
+          fundingAccountType
+        ),
         isActive: true
       },
       select: {

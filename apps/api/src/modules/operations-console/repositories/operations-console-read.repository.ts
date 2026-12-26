@@ -1,3 +1,7 @@
+import {
+  isRemainingPlan,
+  planMatchInclude
+} from '../../reporting/model/reporting-metrics';
 import { Injectable } from '@nestjs/common';
 import type { OperationsSystemComponentItem } from '@personal-erp/contracts';
 import {
@@ -70,24 +74,6 @@ export class OperationsConsoleReadRepository {
       include: operationsPeriodInclude,
       orderBy: [{ year: 'desc' }, { month: 'desc' }]
     });
-    const unresolvedTransactionsPromise =
-      this.prisma.collectedTransaction.findMany({
-        where: {
-          tenantId: workspace.tenantId,
-          ledgerId: workspace.ledgerId,
-          status: {
-            in: [...unresolvedTransactionStatuses]
-          }
-        },
-        select: {
-          id: true,
-          title: true,
-          status: true,
-          occurredOn: true
-        },
-        orderBy: [{ occurredOn: 'desc' }, { createdAt: 'desc' }],
-        take: 50
-      });
     const importBatchesPromise = this.prisma.importBatch.findMany({
       where: {
         tenantId: workspace.tenantId,
@@ -112,33 +98,27 @@ export class OperationsConsoleReadRepository {
         uploadedAt: 'desc'
       }
     });
-    const failedAuditEventsPromise = this.prisma.workspaceAuditEvent.findMany({
-      where: {
-        tenantId: workspace.tenantId,
-        result: 'FAILED'
-      },
-      take: 5
-    });
-    const successfulAuditEventsPromise =
+    const recentEvents = (result: 'FAILED' | 'SUCCESS' | 'DENIED') =>
       this.prisma.workspaceAuditEvent.findMany({
         where: {
           tenantId: workspace.tenantId,
-          result: 'SUCCESS'
+          ledgerId: workspace.ledgerId,
+          result
         },
+        select: {
+          id: true,
+          eventName: true,
+          requestId: true,
+          action: true,
+          occurredAt: true
+        },
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
         take: 5
       });
-    const deniedAuditEventsPromise = this.prisma.workspaceAuditEvent.findMany({
-      where: {
-        tenantId: workspace.tenantId,
-        result: 'DENIED'
-      },
-      take: 5
-    });
 
     const [
       readinessGaps,
       periods,
-      unresolvedTransactions,
       importBatches,
       failedAuditEvents,
       successfulAuditEvents,
@@ -146,11 +126,10 @@ export class OperationsConsoleReadRepository {
     ] = await Promise.all([
       readinessGapsPromise,
       periodsPromise,
-      unresolvedTransactionsPromise,
       importBatchesPromise,
-      failedAuditEventsPromise,
-      successfulAuditEventsPromise,
-      deniedAuditEventsPromise
+      recentEvents('FAILED'),
+      recentEvents('SUCCESS'),
+      recentEvents('DENIED')
     ]);
 
     const currentPeriodRecord =
@@ -162,20 +141,33 @@ export class OperationsConsoleReadRepository {
       : null;
 
     const [
+      pending,
       remainingPlanItems,
       financialStatementSnapshots,
       carryForwardRecord
     ] = currentPeriodRecord
       ? await Promise.all([
+          this.prisma.collectedTransaction.aggregate({
+            where: {
+              tenantId: workspace.tenantId,
+              ledgerId: workspace.ledgerId,
+              periodId: currentPeriodRecord.id,
+              status: { in: [...unresolvedTransactionStatuses] }
+            },
+            _count: { _all: true },
+            _max: { occurredOn: true }
+          }),
           this.prisma.planItem.findMany({
             where: {
               tenantId: workspace.tenantId,
               ledgerId: workspace.ledgerId,
               periodId: currentPeriodRecord.id,
-              status: PlanItemStatus.DRAFT
+              status: { in: [PlanItemStatus.DRAFT, PlanItemStatus.MATCHED] }
             },
             select: {
-              id: true,
+              ...planMatchInclude,
+              status: true,
+              ledgerTransactionType: { select: { flowKind: true } },
               plannedAmount: true
             }
           }),
@@ -194,15 +186,16 @@ export class OperationsConsoleReadRepository {
             }
           })
         ])
-      : [[], [], null];
+      : [null, [], [], null];
 
     return {
       generatedAt: new Date().toISOString(),
       currentPeriod,
       readinessGaps,
-      unresolvedTransactions,
+      unresolvedTransactionCount: pending?._count._all ?? 0,
+      latestUnresolvedAt: pending?._max.occurredOn ?? null,
       importBatches,
-      remainingPlanItems,
+      remainingPlanItems: remainingPlanItems.filter(isRemainingPlan),
       financialStatementSnapshotCount: financialStatementSnapshots.length,
       carryForwardCreated: Boolean(carryForwardRecord),
       failedAuditEvents,

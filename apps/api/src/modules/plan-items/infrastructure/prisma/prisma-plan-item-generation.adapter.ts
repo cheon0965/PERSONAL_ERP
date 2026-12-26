@@ -8,6 +8,8 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../../../common/prisma/prisma.service';
 import { fromPrismaMoneyWon } from '../../../../common/money/prisma-money';
+import { lockCollectingPeriod } from '../../../accounting-periods/public';
+import { linkRepaymentPlan } from '../../../liabilities/public';
 import type {
   GeneratedPlanItemDraft,
   PlanItemGenerationPort
@@ -78,6 +80,7 @@ export class PrismaPlanItemGenerationAdapter implements PlanItemGenerationPort {
         OR: [{ endDate: null }, { endDate: { gte: periodStartDate } }]
       },
       include: {
+        account: { select: { type: true } },
         category: {
           select: {
             kind: true
@@ -192,6 +195,11 @@ export class PrismaPlanItemGenerationAdapter implements PlanItemGenerationPort {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      // 같은 기간의 항목은 한 번만 잠그며, 마감과 경합하면 쓰기 전에 중단한다.
+      const periods = new Map(items.map((item) => [item.periodId, item]));
+      for (const scope of periods.values()) {
+        await lockCollectingPeriod(tx, scope);
+      }
       for (const item of items) {
         try {
           const createdPlanItem = await tx.planItem.create({
@@ -233,14 +241,14 @@ export class PrismaPlanItemGenerationAdapter implements PlanItemGenerationPort {
             }
           });
           if (item.liabilityRepaymentScheduleId) {
-            await tx.liabilityRepaymentSchedule.update({
-              where: {
-                id: item.liabilityRepaymentScheduleId
-              },
-              data: {
-                linkedPlanItemId: createdPlanItem.id,
-                status: LiabilityRepaymentScheduleStatus.MATCHED
-              }
+            await linkRepaymentPlan(tx, {
+              tenantId: item.tenantId,
+              ledgerId: item.ledgerId,
+              repaymentId: item.liabilityRepaymentScheduleId,
+              planItemId: createdPlanItem.id,
+              dueDate: item.plannedDate,
+              amount: item.plannedAmount,
+              fundingAccountId: item.fundingAccountId
             });
           }
           createdCount += 1;
@@ -260,12 +268,24 @@ export class PrismaPlanItemGenerationAdapter implements PlanItemGenerationPort {
 }
 
 function isPlanItemDuplicateError(error: unknown) {
+  if (
+    !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+    error.code !== 'P2002'
+  ) {
+    return false;
+  }
+  const target = error.meta?.target;
+  // MySQL은 필드 배열 대신 중복된 고유 인덱스 이름을 반환할 수 있다.
+  if (typeof target === 'string') {
+    return (
+      target.split('.').at(-1) ===
+      'PlanItem_periodId_recurringRuleId_plannedDate_key'
+    );
+  }
   return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    error.code === 'P2002' &&
-    Array.isArray(error.meta?.target) &&
-    error.meta.target.includes('periodId') &&
-    error.meta.target.includes('recurringRuleId') &&
-    error.meta.target.includes('plannedDate')
+    Array.isArray(target) &&
+    target.includes('periodId') &&
+    target.includes('recurringRuleId') &&
+    target.includes('plannedDate')
   );
 }

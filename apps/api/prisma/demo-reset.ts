@@ -288,12 +288,6 @@ async function deleteTenantScopedRows(
     }
   });
 
-  await prisma.accountSubject.deleteMany({
-    where: {
-      tenantId: tenantIdFilter
-    }
-  });
-
   await prisma.ledgerTransactionType.deleteMany({
     where: {
       tenantId: tenantIdFilter
@@ -307,6 +301,12 @@ async function deleteTenantScopedRows(
   });
 
   await prisma.account.deleteMany({
+    where: {
+      tenantId: tenantIdFilter
+    }
+  });
+
+  await prisma.accountSubject.deleteMany({
     where: {
       tenantId: tenantIdFilter
     }

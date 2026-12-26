@@ -38,23 +38,27 @@ export class UpdateCollectedTransactionRequestDto implements UpdateCollectedTran
   @IsString()
   ledgerTransactionTypeId?: string;
 
-  @ApiProperty({ required: false })
+  @ApiProperty({ required: false, type: String, nullable: true })
   @IsOptional()
   @IsString()
-  counterpartyFundingAccountId?: string;
+  counterpartyFundingAccountId?: string | null;
 
-  @ApiProperty({ required: false, enum: FundingAccountDirection })
+  @ApiProperty({
+    required: false,
+    enum: FundingAccountDirection,
+    nullable: true
+  })
   @IsOptional()
   @IsEnum(FundingAccountDirection)
-  fundingAccountDirection?: FundingAccountDirection;
+  fundingAccountDirection?: FundingAccountDirection | null;
 
-  @ApiProperty({ required: false })
+  @ApiProperty({ required: false, type: String, nullable: true })
   @IsOptional()
   @IsString()
-  categoryId?: string;
+  categoryId?: string | null;
 
-  @ApiProperty({ required: false })
+  @ApiProperty({ required: false, type: String, nullable: true })
   @IsOptional()
   @IsString()
-  memo?: string;
+  memo?: string | null;
 }

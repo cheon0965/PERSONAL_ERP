@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { Stack, Typography } from '@mui/material';
@@ -24,6 +25,7 @@ export function ImportsPage({
   mode?: ImportsLayout;
   selectedBatchId?: string | null;
 }) {
+  const { canEdit } = useWorkspaceAccess();
   const router = useRouter();
   const page = useImportsPage(selectedBatchId, mode);
   const isDetailMode = mode === 'detail';
@@ -90,9 +92,9 @@ export function ImportsPage({
           isDetailMode ? deleteSelectedBatchAndReturn : page.openUploadDrawer
         }
         primaryActionDisabled={
-          isDetailMode
-            ? !page.selectedBatch || page.deleteSelectedBatchPending
-            : undefined
+          !canEdit ||
+          (isDetailMode &&
+            (!page.selectedBatch || page.deleteSelectedBatchPending))
         }
         primaryActionColor={isDetailMode ? 'error' : undefined}
         secondaryActionLabel={
@@ -131,6 +133,7 @@ export function ImportsPage({
         />
       ) : page.selectedBatch ? (
         <ImportedRowsGrid
+          key={page.selectedBatch.id}
           selectedBatch={page.selectedBatch}
           rows={page.selectedBatchRows}
           selectedRowIds={page.selectedRowIds}
@@ -138,6 +141,7 @@ export function ImportsPage({
           collectableRowCount={page.collectableRowCount}
           selectedCollectableRowCount={page.selectedCollectableRowCount}
           bulkCollectForm={page.bulkCollectForm}
+          bulkFundingAccounts={page.bulkFundingAccounts}
           categories={page.categories}
           bulkCollectJob={page.bulkCollectJob}
           bulkCollectPending={page.isBulkCollectPending}

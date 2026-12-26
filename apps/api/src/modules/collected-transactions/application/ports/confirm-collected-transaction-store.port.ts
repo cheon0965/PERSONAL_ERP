@@ -34,8 +34,16 @@ export type ConfirmationWorkspaceScope = {
   ledgerId: string;
 };
 
+type RepaymentExpenseCategory = {
+  ledgerId: string;
+  kind: CategoryKind;
+  isActive: boolean;
+  defaultAccountSubject: ConfirmationCollectedTransaction['fundingAccount']['linkedAccountSubject'];
+};
+
 export type ConfirmationCollectedTransaction = {
   id: string;
+  updatedAt: Date;
   ledgerId: string;
   occurredOn: Date;
   title: string;
@@ -50,7 +58,9 @@ export type ConfirmationCollectedTransaction = {
     feeAmount: number;
     totalAmount: number;
     postedJournalEntryId: string | null;
-    liabilityAccountSubjectId: string | null;
+    liabilityAccountSubject: ConfirmationCollectedTransaction['fundingAccount']['linkedAccountSubject'];
+    interestExpenseCategory: RepaymentExpenseCategory | null;
+    feeExpenseCategory: RepaymentExpenseCategory | null;
   } | null;
   period: {
     id: string;
@@ -193,7 +203,7 @@ export abstract class ConfirmTransactionContext {
     tenantId: string;
     ledgerId: string;
     collectedTransactionId: string;
-    currentStatus: CollectedTransactionStatusValue;
+    expected: ConfirmationCollectedTransaction;
   }): Promise<{ count: number }>;
 
   /**

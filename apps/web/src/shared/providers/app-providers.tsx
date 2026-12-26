@@ -4,7 +4,6 @@ import * as React from 'react';
 import { usePathname } from 'next/navigation';
 import { AuthProvider } from '@/shared/auth/auth-provider';
 import { NotificationProvider } from '@/shared/providers/notification-provider';
-import { QueryProvider } from '@/shared/providers/query-provider';
 import { ThemeRegistry } from '@/shared/providers/theme-registry';
 
 import { DomainHelpProvider } from '@/shared/providers/domain-help-provider';
@@ -20,13 +19,11 @@ export function AppProviders({ children }: React.PropsWithChildren) {
 
   return (
     <ThemeRegistry>
-      <QueryProvider>
+      <AuthProvider>
         <NotificationProvider>
-          <AuthProvider>
-            <DomainHelpProvider>{children}</DomainHelpProvider>
-          </AuthProvider>
+          <DomainHelpProvider>{children}</DomainHelpProvider>
         </NotificationProvider>
-      </QueryProvider>
+      </AuthProvider>
     </ThemeRegistry>
   );
 }

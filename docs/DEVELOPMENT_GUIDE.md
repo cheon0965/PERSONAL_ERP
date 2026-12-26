@@ -21,7 +21,7 @@ npm run test
 
 ## 2. env 준비 기준
 
-현재 문서의 기본 SECRET 폴더 예시는 루트 [`.secret-dir.local`](../.secret-dir.local) 의 값인 `C:\secrets\personal-erp` 입니다.
+[경로 설정 예시](../env-examples/secret-dir.local.example)를 저장소 루트의 `.secret-dir.local`로 복사하고 SECRET 폴더의 실제 경로를 지정합니다. 기본 예시는 `C:\secrets\personal-erp`입니다.
 
 실제 기준 파일:
 
@@ -146,12 +146,14 @@ npm run test
 대표 심화 검증:
 
 ```bash
+npm run test:e2e:build:browser
 npm run test:e2e:smoke:build:browser
 npm run test:e2e
 npm run test:prisma
 ```
 
-- `npm run test:e2e:smoke:build:browser`는 `next build` 결과물을 기준으로 대표 브라우저 스모크를 다시 확인하는 CI 정렬용 검증입니다.
+- `npm run test:e2e:build:browser`는 CI처럼 프로덕션 빌드에서 전체 브라우저 테스트를 실행합니다.
+- `npm run test:e2e:smoke:build:browser`는 같은 빌드 방식으로 `@smoke`가 붙은 대표 흐름만 확인합니다.
 - `npm run test:e2e:smoke:build`는 브라우저 없는 HTTP health 스모크가 필요할 때 선택적으로 사용합니다.
 - `npm run test:e2e`는 브라우저 사용자 흐름 대표 검증입니다.
 - `npm run test:prisma`는 Docker 기반 disposable MySQL을 띄워 실제 MySQL 경계를 보는 대표 통합 검증입니다.
@@ -166,7 +168,7 @@ GitHub Actions의 주요 job을 로컬에서 같은 순서로 다시 따라가�
 | GitHub job                | 로컬 명령                    | 비고                                                                              |
 | ------------------------- | ---------------------------- | --------------------------------------------------------------------------------- |
 | `validate`                | `npm run ci:local:validate`  | `db:generate -> check:quick -> test` 순서로 CI validate job을 따라갑니다.         |
-| `e2e-smoke`               | `npm run ci:local:e2e-smoke` | 빌드 결과물 기준 브라우저 스모크를 다시 확인합니다.                               |
+| `e2e-smoke`               | `npm run ci:local:e2e-smoke` | 빌드 결과물에서 전체 브라우저 테스트를 실행합니다.                                |
 | `security-regression`     | `npm run ci:local:security`  | `db:generate` 후 API 보안 회귀를 다시 돌립니다.                                   |
 | `prisma-integration`      | `npm run ci:local:prisma`    | disposable MySQL을 Docker로 띄운 뒤 마이그레이션과 실DB 통합 테스트를 실행합니다. |
 | `audit-runtime`           | `npm run ci:local:audit`     | 런타임 의존성 high gate와 만료형 allowlist 정합성을 다시 확인합니다.              |
@@ -190,7 +192,7 @@ npm run ci:local:docker
 - `ci:local:semgrep`, `ci:local:gitleaks`는 워크플로와 같은 Docker image/args를 그대로 감싼 얇은 래퍼입니다.
 - `apps/web/eslint.config.mjs`는 Web 워크스페이스 기준 flat config 진입점이다. `@next/next` plugin과 `rootDir='.'`를 직접 등록하고, app router-only 구성이므로 `@next/next/no-html-link-for-pages`는 끈 상태를 유지한다.
 
-전체 CI 수준 검증:
+포맷과 정적 검사, 빌드, 기본 테스트를 한 번에 실행하려면 다음 명령을 사용합니다.
 
 ```bash
 npm run check
