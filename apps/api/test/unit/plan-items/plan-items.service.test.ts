@@ -105,6 +105,82 @@ test('GeneratePlanItemsUseCase generates plan items for recurring rules inside t
   });
 });
 
+test('Insurance rules without an explicit transaction type use the funding account even when card spend sorts first', async () => {
+  const period = createPeriod({ id: 'period-2026-03', year: 2026, month: 3 });
+  const state = createPlanItemTestState({
+    recurringRules: (['CARD', 'BANK'] as const).map((type) => ({
+      id: `rr-${type}`,
+      accountId: type,
+      categoryId: 'cat-expense',
+      title: `${type} 보험료`,
+      amountWon: 42_000,
+      frequency: 'MONTHLY',
+      dayOfMonth: 10,
+      startDate: new Date('2026-01-10T00:00:00.000Z'),
+      endDate: null,
+      account: { id: type, name: type, type },
+      category: {
+        id: 'cat-expense',
+        name: '보험료',
+        kind: CategoryKind.EXPENSE
+      },
+      ledgerTransactionType: null
+    })),
+    planItems: []
+  });
+  const prisma = createPrismaMock(period, state);
+  const useCase = new GeneratePlanItemsUseCase(
+    new PrismaPlanItemGenerationAdapter(prisma as never),
+    new PlanItemsService(prisma as never)
+  );
+  const result = await useCase.execute(user, { periodId: period.id });
+  assert.equal(result.generation.createdCount, 2);
+  assert.deepEqual(
+    state.planItems.map((item) => [
+      item.fundingAccountId,
+      item.ledgerTransactionTypeId
+    ]),
+    [
+      ['CARD', 'ltt-card'],
+      ['BANK', 'ltt-expense']
+    ]
+  );
+});
+
+test('Plan generation rechecks the period inside the transaction before inserting a plan', async () => {
+  const tx = {
+    $queryRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+      assert.match(
+        sql.join('?'),
+        /AccountingPeriod[\s\S]+status IN[\s\S]+FOR UPDATE/
+      );
+      assert.deepEqual(values.slice(0, 3), ['period', 'tenant', 'ledger']);
+      return [];
+    }
+  };
+  const adapter = new PrismaPlanItemGenerationAdapter({
+    $transaction: async (run: (client: typeof tx) => Promise<unknown>) =>
+      run(tx)
+  } as never);
+  await assert.rejects(
+    () =>
+      adapter.createGeneratedPlanItems([
+        {
+          tenantId: 'tenant',
+          ledgerId: 'ledger',
+          periodId: 'period',
+          ledgerTransactionTypeId: 'expense',
+          fundingAccountId: 'bank',
+          title: '보험료',
+          plannedAmount: 42_000,
+          plannedDate: new Date('2026-03-01'),
+          matchedCollectedTransactionStatus: 'READY_TO_POST'
+        }
+      ]),
+    (error: unknown) => error instanceof AppError && error.kind === 'conflict'
+  );
+});
+
 test('GeneratePlanItemsUseCase skips existing occurrences and excludes recurring rules without a resolvable transaction type', async () => {
   const period = createPeriod({
     id: 'period-2026-04',
@@ -274,93 +350,98 @@ test('GeneratePlanItemsUseCase rejects generation outside the latest collecting 
   );
 });
 
-test('GeneratePlanItemsUseCase treats duplicate plan item inserts as skipped and continues with the remaining rules', async () => {
-  const period = createPeriod({
-    id: 'period-2026-06',
-    year: 2026,
-    month: 6
-  });
-  const state = createPlanItemTestState({
-    recurringRules: [
-      {
-        id: 'rr-duplicate',
-        accountId: 'acc-1',
-        categoryId: 'cat-expense',
-        title: '정기 구독',
-        amountWon: 21_000,
-        frequency: 'MONTHLY',
-        dayOfMonth: 10,
-        startDate: new Date('2026-01-10T00:00:00.000Z'),
-        endDate: null,
-        account: {
-          id: 'acc-1',
-          name: '주거래 통장'
+for (const target of [
+  ['periodId', 'recurringRuleId', 'plannedDate'],
+  'PlanItem_periodId_recurringRuleId_plannedDate_key'
+]) {
+  test(`GeneratePlanItemsUseCase skips duplicate occurrences for ${target} and continues with the remaining rules`, async () => {
+    const period = createPeriod({
+      id: 'period-2026-06',
+      year: 2026,
+      month: 6
+    });
+    const state = createPlanItemTestState({
+      recurringRules: [
+        {
+          id: 'rr-duplicate',
+          accountId: 'acc-1',
+          categoryId: 'cat-expense',
+          title: '정기 구독',
+          amountWon: 21_000,
+          frequency: 'MONTHLY',
+          dayOfMonth: 10,
+          startDate: new Date('2026-01-10T00:00:00.000Z'),
+          endDate: null,
+          account: {
+            id: 'acc-1',
+            name: '주거래 통장'
+          },
+          category: {
+            id: 'cat-expense',
+            name: '구독',
+            kind: CategoryKind.EXPENSE
+          },
+          ledgerTransactionType: null
         },
-        category: {
-          id: 'cat-expense',
-          name: '구독',
-          kind: CategoryKind.EXPENSE
-        },
-        ledgerTransactionType: null
-      },
-      {
-        id: 'rr-created-after-duplicate',
-        accountId: 'acc-1',
-        categoryId: 'cat-expense',
-        title: '인터넷 요금',
-        amountWon: 33_000,
-        frequency: 'MONTHLY',
-        dayOfMonth: 20,
-        startDate: new Date('2026-01-20T00:00:00.000Z'),
-        endDate: null,
-        account: {
-          id: 'acc-1',
-          name: '주거래 통장'
-        },
-        category: {
-          id: 'cat-expense',
-          name: '통신비',
-          kind: CategoryKind.EXPENSE
-        },
-        ledgerTransactionType: null
-      }
-    ],
-    planItems: []
-  });
-
-  const prisma = createPrismaMock(period, state);
-  const originalCreate = prisma.planItem.create;
-  let duplicateInjected = false;
-  prisma.planItem.create = async (args) => {
-    const duplicateKey = `${args.data.recurringRuleId}:${args.data.plannedDate.toISOString().slice(0, 10)}`;
-    if (!duplicateInjected && duplicateKey === 'rr-duplicate:2026-06-10') {
-      duplicateInjected = true;
-      throw new Prisma.PrismaClientKnownRequestError('duplicate plan item', {
-        code: 'P2002',
-        clientVersion: 'test',
-        meta: {
-          target: ['periodId', 'recurringRuleId', 'plannedDate']
+        {
+          id: 'rr-created-after-duplicate',
+          accountId: 'acc-1',
+          categoryId: 'cat-expense',
+          title: '인터넷 요금',
+          amountWon: 33_000,
+          frequency: 'MONTHLY',
+          dayOfMonth: 20,
+          startDate: new Date('2026-01-20T00:00:00.000Z'),
+          endDate: null,
+          account: {
+            id: 'acc-1',
+            name: '주거래 통장'
+          },
+          category: {
+            id: 'cat-expense',
+            name: '통신비',
+            kind: CategoryKind.EXPENSE
+          },
+          ledgerTransactionType: null
         }
-      });
-    }
+      ],
+      planItems: []
+    });
 
-    return originalCreate(args);
-  };
+    const prisma = createPrismaMock(period, state);
+    const originalCreate = prisma.planItem.create;
+    let duplicateInjected = false;
+    prisma.planItem.create = async (args) => {
+      const duplicateKey = `${args.data.recurringRuleId}:${args.data.plannedDate.toISOString().slice(0, 10)}`;
+      if (!duplicateInjected && duplicateKey === 'rr-duplicate:2026-06-10') {
+        duplicateInjected = true;
+        throw new Prisma.PrismaClientKnownRequestError('duplicate plan item', {
+          code: 'P2002',
+          clientVersion: 'test',
+          meta: {
+            target
+          }
+        });
+      }
 
-  const useCase = new GeneratePlanItemsUseCase(
-    new PrismaPlanItemGenerationAdapter(prisma as never),
-    new PlanItemsService(prisma as never)
-  );
-  const result = await useCase.execute(user, { periodId: period.id });
+      return originalCreate(args);
+    };
 
-  assert.equal(result.generation.createdCount, 1);
-  assert.equal(result.generation.skippedExistingCount, 1);
-  assert.equal(result.generation.excludedRuleCount, 0);
-  assert.deepEqual(
-    result.items.map((item) => item.title),
-    ['인터넷 요금']
-  );
-});
+    const useCase = new GeneratePlanItemsUseCase(
+      new PrismaPlanItemGenerationAdapter(prisma as never),
+      new PlanItemsService(prisma as never)
+    );
+    const result = await useCase.execute(user, { periodId: period.id });
+
+    assert.equal(result.generation.createdCount, 1);
+    assert.equal(result.generation.skippedExistingCount, 1);
+    assert.equal(result.generation.excludedRuleCount, 0);
+    assert.deepEqual(
+      result.items.map((item) => item.title),
+      ['인터넷 요금']
+    );
+  });
+}
 
 function createPeriod(input: { id: string; year: number; month: number }) {
   return {
@@ -402,6 +483,7 @@ function createPlanItemTestState(input: {
     account: {
       id: string;
       name: string;
+      type?: 'BANK' | 'CASH' | 'CARD';
     };
     category: {
       id: string;
@@ -485,17 +567,26 @@ function createPlanItemTestState(input: {
     }>,
     transactionTypes: [
       {
+        id: 'ltt-card',
+        flowKind: 'EXPENSE',
+        postingPolicyKey: 'CARD_SPEND',
+        name: '카드 지출'
+      },
+      {
         id: 'ltt-income',
+        postingPolicyKey: 'INCOME_BASIC',
         flowKind: 'INCOME',
         name: '기본 수입'
       },
       {
         id: 'ltt-expense',
+        postingPolicyKey: 'EXPENSE_BASIC',
         flowKind: 'EXPENSE',
         name: '기본 지출'
       },
       {
         id: 'ltt-transfer',
+        postingPolicyKey: 'TRANSFER_BASIC',
         flowKind: 'TRANSFER',
         name: '기본 이체'
       }
@@ -511,6 +602,7 @@ function createPrismaMock(
   latestCollectingPeriod: ReturnType<typeof createPeriod> | null = period
 ) {
   const prisma = {
+    $queryRaw: async () => [{ id: period.id }],
     $transaction: async <T>(
       callback: (tx: Record<string, unknown>) => Promise<T>
     ) => callback(prisma),
@@ -525,6 +617,7 @@ function createPrismaMock(
       findMany: async () =>
         state.transactionTypes.map((transactionType) => ({
           id: transactionType.id,
+          postingPolicyKey: transactionType.postingPolicyKey,
           flowKind: transactionType.flowKind
         }))
     },

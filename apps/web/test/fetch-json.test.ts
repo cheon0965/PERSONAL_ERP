@@ -445,3 +445,117 @@ test('buildRequestFailureMessage explains how to re-enable demo fallback locally
   assert.match(message, /NEXT_PUBLIC_ENABLE_DEMO_FALLBACK=true/);
   assert.match(message, /\/collected-transactions 요청에 실패했습니다/);
 });
+
+test('a 403 cannot become a simulated demo success', async () => {
+  const { ApiRequestError, fetchJsonWithConfig } =
+    await import('../src/shared/api/fetch-json');
+  await assert.rejects(
+    fetchJsonWithConfig(
+      '/restricted',
+      [],
+      {
+        apiBaseUrl: 'http://localhost:4000/api',
+        demoFallbackEnabled: true,
+        getAccessToken: () => 'current',
+        fetchImpl: async () => new Response(null, { status: 403 })
+      },
+      { requireAuth: true }
+    ),
+    (error) => error instanceof ApiRequestError && error.status === 403
+  );
+});
+
+test('late responses and expired requests cannot cross workspaces or log out a new session', async () => {
+  const { fetchJsonWithConfig, UnauthorizedRequestError } =
+    await import('../src/shared/api/fetch-json');
+  const { advanceSessionRevision } =
+    await import('../src/shared/auth/auth-session-store');
+  for (const status of [200, 401]) {
+    let calls = 0;
+    let unauthorized = 0;
+    let refreshed = 0;
+    await assert.rejects(
+      fetchJsonWithConfig(
+        '/collected-transactions',
+        [],
+        {
+          apiBaseUrl: 'http://localhost:4000/api',
+          demoFallbackEnabled: true,
+          getAccessToken: () => 'first',
+          onUnauthorized: () => {
+            unauthorized += 1;
+          },
+          refreshAccessToken: async () => {
+            refreshed += 1;
+            return 'second';
+          },
+          fetchImpl: async () => {
+            calls += 1;
+            advanceSessionRevision();
+            return new Response('[]', { status });
+          }
+        },
+        { requireAuth: true, method: status === 401 ? 'POST' : 'GET' }
+      ),
+      UnauthorizedRequestError
+    );
+    assert.deepEqual(
+      { calls, unauthorized, refreshed },
+      { calls: 1, unauthorized: 0, refreshed: 0 }
+    );
+  }
+});
+
+test('a workspace change during refresh prevents a write retry', async () => {
+  const { fetchJsonWithConfig, UnauthorizedRequestError } =
+    await import('../src/shared/api/fetch-json');
+  const { advanceSessionRevision } =
+    await import('../src/shared/auth/auth-session-store');
+  let calls = 0;
+  await assert.rejects(
+    fetchJsonWithConfig(
+      '/journal-entries',
+      [],
+      {
+        apiBaseUrl: 'http://localhost:4000/api',
+        demoFallbackEnabled: false,
+        getAccessToken: () => 'old',
+        refreshAccessToken: async () => {
+          advanceSessionRevision();
+          return 'new';
+        },
+        fetchImpl: async () => {
+          calls += 1;
+          return new Response(null, { status: 401 });
+        }
+      },
+      { requireAuth: true, method: 'POST' }
+    ),
+    UnauthorizedRequestError
+  );
+  assert.equal(calls, 1);
+});
+
+test('concurrent 401s reuse a token refreshed within the same workspace', async () => {
+  const { fetchJsonWithConfig } = await import('../src/shared/api/fetch-json');
+  let token = 'expired';
+  const headers: (string | null)[] = [];
+  await fetchJsonWithConfig(
+    '/dashboard',
+    [],
+    {
+      apiBaseUrl: 'http://localhost:4000/api',
+      demoFallbackEnabled: false,
+      getAccessToken: () => token,
+      refreshAccessToken: async () =>
+        assert.fail('should reuse the current token'),
+      fetchImpl: async (_, init) => {
+        headers.push(new Headers(init?.headers).get('Authorization'));
+        token = 'current';
+        return new Response('[]', { status: headers.length === 1 ? 401 : 200 });
+      }
+    },
+    { requireAuth: true }
+  );
+  assert.deepEqual(headers, ['Bearer expired', 'Bearer current']);
+});

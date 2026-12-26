@@ -1,3 +1,4 @@
+import { e2eNavigationTree } from '../support/navigation-fixtures';
 import { expect, test } from '@playwright/test';
 import type {
   AccountSubjectItem,
@@ -62,13 +63,13 @@ test('@smoke manages journal entry reversal and correction through the journal e
   let journalEntries: JournalEntryItem[] = [
     {
       id: 'je-income-1',
-      entryNumber: '202605-0001',
-      entryDate: '2026-05-03T00:00:00.000Z',
+      entryNumber: '202604-0001',
+      entryDate: '2026-04-30T00:00:00.000Z',
       status: 'POSTED',
       sourceKind: 'COLLECTED_TRANSACTION',
-      memo: '5월 스마트스토어 매출',
+      memo: '4월 스마트스토어 매출',
       sourceCollectedTransactionId: 'txn-income-1',
-      sourceCollectedTransactionTitle: '5월 스마트스토어 매출',
+      sourceCollectedTransactionTitle: '4월 스마트스토어 매출',
       reversesJournalEntryId: null,
       reversesJournalEntryNumber: null,
       reversedByJournalEntryId: null,
@@ -89,7 +90,7 @@ test('@smoke manages journal entry reversal and correction through the journal e
           fundingAccountName: '사업 운영 통장',
           debitAmount: 3_200_000,
           creditAmount: 0,
-          description: '5월 스마트스토어 매출'
+          description: '4월 스마트스토어 매출'
         },
         {
           id: 'je-income-1-line-2',
@@ -99,7 +100,7 @@ test('@smoke manages journal entry reversal and correction through the journal e
           fundingAccountName: null,
           debitAmount: 0,
           creditAmount: 3_200_000,
-          description: '5월 스마트스토어 매출'
+          description: '4월 스마트스토어 매출'
         }
       ]
     },
@@ -227,9 +228,7 @@ test('@smoke manages journal entry reversal and correction through the journal e
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          items: []
-        })
+        body: JSON.stringify(e2eNavigationTree)
       });
       return;
     }
@@ -474,13 +473,19 @@ test('@smoke manages journal entry reversal and correction through the journal e
   await page.getByRole('link', { name: '선택' }).first().click();
   await expect(page).toHaveURL(/\/journal-entries\?entryId=je-income-1$/);
   await expect(page.getByRole('gridcell', { name: '선택됨' })).toBeVisible();
-  await expect(page.getByText('202605-0001 전표 상세')).toBeVisible();
+  await expect(page.getByText('202604-0001 전표 상세')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: '정정 전표', exact: true })
+  ).toBeDisabled();
+  await expect(
+    page.getByRole('button', { name: '반전 전표', exact: true })
+  ).toBeEnabled();
   await page.getByRole('link', { name: '선택' }).first().click();
   await expect(page).toHaveURL(/\/journal-entries\?entryId=je-expense-1$/);
   await expect(page.getByText('202605-0002 전표 상세')).toBeVisible();
   const journalEntriesGrid = page.getByRole('grid');
   await expect(journalEntriesGrid.getByRole('row').nth(1)).toContainText(
-    '202605-0001'
+    '202604-0001'
   );
   await expect(journalEntriesGrid.getByRole('row').nth(2)).toContainText(
     '202605-0002'
@@ -489,13 +494,17 @@ test('@smoke manages journal entry reversal and correction through the journal e
   await page.goto('/journal-entries/je-income-1');
   await expect(page).toHaveURL(/\/journal-entries\/je-income-1$/);
   await expect(
-    page.getByRole('heading', { level: 1, name: '202605-0001 전표 상세' })
+    page.getByRole('heading', { level: 1, name: '202604-0001 전표 상세' })
   ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: '정정 전표 생성' })
+  ).toBeDisabled();
+  await expect(page.getByText(/반전 전표만 생성할 수 있습니다/)).toBeVisible();
   await page.getByRole('button', { name: '반전 전표 생성' }).click();
 
   const reverseDialog = page.getByRole('dialog');
   await expect(
-    reverseDialog.getByRole('heading', { name: '202605-0001 반전 전표 생성' })
+    reverseDialog.getByRole('heading', { name: '202604-0001 반전 전표 생성' })
   ).toBeVisible();
   await reverseDialog.getByLabel('반전 전표 일자').fill('2026-05-05');
   await reverseDialog.getByLabel('반전 사유').fill('이중 확정 취소');
@@ -505,7 +514,7 @@ test('@smoke manages journal entry reversal and correction through the journal e
     page.getByText('202605-0003 반전 전표를 생성했습니다.')
   ).toBeVisible();
   await expect(page).toHaveURL(/\/journal-entries\/je-reverse-1$/);
-  await expect(page.getByText(/반전 원본:\s*202605-0001/)).toBeVisible();
+  await expect(page.getByText(/반전 원본:\s*202604-0001/)).toBeVisible();
 
   await page.goto('/journal-entries/je-income-1');
   await expect(page).toHaveURL(/\/journal-entries\/je-income-1$/);

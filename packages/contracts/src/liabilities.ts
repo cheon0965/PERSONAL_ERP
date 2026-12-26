@@ -74,6 +74,7 @@ export type LiabilityRepaymentScheduleItem = {
   feeAmount: MoneyWon;
   totalAmount: MoneyWon;
   status: LiabilityRepaymentScheduleStatus;
+  canRescheduleAfterReversal: boolean;
   linkedPlanItemId: string | null;
   matchedCollectedTransactionId: string | null;
   matchedCollectedTransactionTitle: string | null;

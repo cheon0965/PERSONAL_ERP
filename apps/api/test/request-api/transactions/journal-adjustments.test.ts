@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type {
+  DashboardSummary,
+  ForecastResponse
+} from '@personal-erp/contracts';
 import {
   AccountingPeriodStatus,
   AuditActorType,
@@ -9,7 +13,7 @@ import {
 } from '@prisma/client';
 import { createRequestTestContext } from '../../support/request-api/index';
 
-test('POST /journal-entries/:id/reverse creates a reversal journal entry and marks the original entry as reversed', async () => {
+test('a later period rejects replacement of a locked journal entry but allows its reversal', async () => {
   const context = await createRequestTestContext();
 
   try {
@@ -194,6 +198,44 @@ test('POST /journal-entries/:id/reverse creates a reversal journal entry and mar
         }
       ]
     });
+
+    const rejectedCorrection = await context.request(
+      '/journal-entries/je-reverse-source-1/correct',
+      {
+        method: 'POST',
+        headers: context.authHeaders(),
+        body: {
+          entryDate: '2026-05-03',
+          reason: 'Attempt to replace a March expense in May.',
+          lines: [
+            {
+              accountSubjectId: 'as-1-5100',
+              debitAmount: 95_000,
+              creditAmount: 0
+            },
+            {
+              accountSubjectId: 'as-1-1010',
+              fundingAccountId: 'acc-1',
+              debitAmount: 0,
+              creditAmount: 95_000
+            }
+          ]
+        }
+      }
+    );
+    assert.equal(rejectedCorrection.status, 409);
+    assert.match(
+      (rejectedCorrection.body as { message: string }).message,
+      /원전표와 같은 운영 기간/
+    );
+    assert.equal(context.state.journalEntries.length, 1);
+    assert.equal(context.state.journalEntries[0]?.status, 'POSTED');
+    assert.equal(
+      context.state.collectedTransactions.find(
+        (candidate) => candidate.id === 'ctx-journal-reverse-1'
+      )?.status,
+      'POSTED'
+    );
 
     const response = await context.request(
       '/journal-entries/je-reverse-source-1/reverse',
@@ -549,7 +591,7 @@ test('POST /journal-entries/:id/reverse returns 403 when the current membership 
   }
 });
 
-test('POST /journal-entries/:id/correct creates a correction journal entry and marks the original entry as superseded', async () => {
+test('POST /journal-entries/:id/correct supersedes a journal entry in the same period', async () => {
   const context = await createRequestTestContext();
 
   try {
@@ -640,7 +682,7 @@ test('POST /journal-entries/:id/correct creates a correction journal entry and m
 
       ledgerId: 'ledger-1',
 
-      periodId: 'period-journal-correct-source',
+      periodId: 'period-journal-correct-open-latest',
 
       ledgerTransactionTypeId: 'ltt-1-expense',
 
@@ -658,7 +700,7 @@ test('POST /journal-entries/:id/correct creates a correction journal entry and m
 
       title: 'Fuel expense to correct',
 
-      occurredOn: new Date('2026-03-27T00:00:00.000Z'),
+      occurredOn: new Date('2026-05-02T00:00:00.000Z'),
 
       amount: 84_000,
 
@@ -666,9 +708,9 @@ test('POST /journal-entries/:id/correct creates a correction journal entry and m
 
       memo: 'Fuel expense to correct',
 
-      createdAt: new Date('2026-03-27T08:00:00.000Z'),
+      createdAt: new Date('2026-05-02T08:00:00.000Z'),
 
-      updatedAt: new Date('2026-03-27T08:00:00.000Z')
+      updatedAt: new Date('2026-05-02T08:00:00.000Z')
     });
 
     context.state.journalEntries.push({
@@ -678,11 +720,11 @@ test('POST /journal-entries/:id/correct creates a correction journal entry and m
 
       ledgerId: 'ledger-1',
 
-      periodId: 'period-journal-correct-source',
+      periodId: 'period-journal-correct-open-latest',
 
-      entryNumber: '202603-0004',
+      entryNumber: '202605-0001',
 
-      entryDate: new Date('2026-03-27T00:00:00.000Z'),
+      entryDate: new Date('2026-05-02T00:00:00.000Z'),
 
       sourceKind: 'COLLECTED_TRANSACTION',
 
@@ -696,9 +738,9 @@ test('POST /journal-entries/:id/correct creates a correction journal entry and m
 
       createdByMembershipId: 'membership-1',
 
-      createdAt: new Date('2026-03-27T08:05:00.000Z'),
+      createdAt: new Date('2026-05-02T08:05:00.000Z'),
 
-      updatedAt: new Date('2026-03-27T08:05:00.000Z'),
+      updatedAt: new Date('2026-05-02T08:05:00.000Z'),
 
       lines: [
         {
@@ -785,7 +827,7 @@ test('POST /journal-entries/:id/correct creates a correction journal entry and m
 
     assert.equal(body.id, 'je-2');
 
-    assert.equal(body.entryNumber, '202605-0001');
+    assert.equal(body.entryNumber, '202605-0002');
 
     assert.equal(
       createdJournalEntry?.periodId,
@@ -807,7 +849,7 @@ test('POST /journal-entries/:id/correct creates a correction journal entry and m
 
     assert.equal(body.correctsJournalEntryId, 'je-correct-source-1');
 
-    assert.equal(body.correctsJournalEntryNumber, '202603-0004');
+    assert.equal(body.correctsJournalEntryNumber, '202605-0001');
 
     assert.deepEqual(body.correctionEntryIds, []);
 
@@ -909,6 +951,28 @@ test('POST /journal-entries/:id/correct creates a correction journal entry and m
           candidate.details.adjustmentJournalEntryId === 'je-2'
       )
     );
+
+    const getConfirmedExpenses = async () => {
+      const headers = context.authHeaders();
+      const dashboard = await context.request('/dashboard/summary', {
+        headers
+      });
+      const forecast = await context.request('/forecast/monthly', { headers });
+      assert.equal(dashboard.status, 200);
+      assert.equal(forecast.status, 200);
+      return [
+        (dashboard.body as DashboardSummary).confirmedExpenseWon,
+        (forecast.body as ForecastResponse).confirmedExpenseWon
+      ];
+    };
+    assert.deepEqual(await getConfirmedExpenses(), [95_000, 95_000]);
+    const reversal = await context.request('/journal-entries/je-2/reverse', {
+      method: 'POST',
+      headers: context.authHeaders(),
+      body: { entryDate: '2026-05-05', reason: 'Cancel the corrected expense.' }
+    });
+    assert.equal(reversal.status, 201);
+    assert.deepEqual(await getConfirmedExpenses(), [0, 0]);
   } finally {
     await context.close();
   }

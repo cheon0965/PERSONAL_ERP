@@ -3,6 +3,8 @@ import type { UpdateWorkspaceSettingsRequest } from '@personal-erp/contracts';
 import { TenantStatus } from '@prisma/client';
 import {
   IsEnum,
+  Equals,
+  IsTimeZone,
   IsString,
   Matches,
   MaxLength,
@@ -33,12 +35,12 @@ export class UpdateWorkspaceSettingsDto implements UpdateWorkspaceSettingsReques
   @MaxLength(120)
   ledgerName!: string;
 
-  @ApiProperty({ example: 'KRW' })
-  @IsString()
-  @Matches(/^[A-Z]{3}$/)
+  @ApiProperty({ enum: ['KRW'], example: 'KRW' })
+  @Equals('KRW')
   baseCurrency!: string;
 
   @ApiProperty({ example: 'Asia/Seoul' })
+  @IsTimeZone()
   @IsString()
   @MinLength(3)
   @MaxLength(80)

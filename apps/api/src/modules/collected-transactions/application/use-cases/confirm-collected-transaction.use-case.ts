@@ -114,7 +114,7 @@ export class ConfirmCollectedTransactionUseCase {
           tenantId: workspace.tenantId,
           ledgerId: workspace.ledgerId,
           collectedTransactionId: latestCollectedTransaction.id,
-          currentStatus: latestCollectedTransaction.status
+          expected: latestCollectedTransaction
         });
 
         await ctx.assertClaimSucceeded({
@@ -194,7 +194,9 @@ export class ConfirmCollectedTransactionUseCase {
           throw conflictError('부채 상환 스케줄 상태 갱신에 실패했습니다.');
         }
 
-        return created;
+        return latestCollectedTransaction.matchedLiabilityRepaymentSchedule
+          ? { ...created, hasPostedRepayment: true }
+          : created;
       }
     );
 

@@ -10,6 +10,16 @@ let accessTokenCache: string | null = null;
 let unauthorizedSessionHandler: UnauthorizedSessionHandler | null = null;
 let refreshSessionHandler: RefreshSessionHandler | null = null;
 let inFlightRefresh: Promise<string | null> | null = null;
+let sessionRevision = 0;
+
+export function getSessionRevision() {
+  return sessionRevision;
+}
+
+export function advanceSessionRevision() {
+  sessionRevision += 1;
+  inFlightRefresh = null;
+}
 
 export function getStoredAccessToken(): string | null {
   return accessTokenCache;
@@ -20,6 +30,7 @@ export function setStoredAccessToken(token: string): void {
 }
 
 export function clearStoredAccessToken(): void {
+  advanceSessionRevision();
   accessTokenCache = null;
 }
 
@@ -41,9 +52,12 @@ export async function refreshStoredAccessToken(): Promise<string | null> {
   }
 
   if (!inFlightRefresh) {
-    inFlightRefresh = refreshSessionHandler().finally(() => {
-      inFlightRefresh = null;
+    const current = refreshSessionHandler().finally(() => {
+      if (inFlightRefresh === current) {
+        inFlightRefresh = null;
+      }
     });
+    inFlightRefresh = current;
   }
 
   return inFlightRefresh;

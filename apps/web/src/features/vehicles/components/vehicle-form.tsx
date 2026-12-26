@@ -59,7 +59,7 @@ const vehicleFormSchema = z.object({
   manufacturer: z.string().trim(),
   fuelType: z.enum(['GASOLINE', 'DIESEL', 'LPG', 'HYBRID', 'ELECTRIC']),
   initialOdometerKm: z.coerce
-    .number()
+    .number<number>()
     .int()
     .min(0, '초기 주행거리는 0 이상이어야 합니다.'),
   estimatedFuelEfficiencyKmPerLiter: z

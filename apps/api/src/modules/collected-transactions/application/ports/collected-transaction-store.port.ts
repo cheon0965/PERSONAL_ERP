@@ -78,8 +78,8 @@ export type UpdateCollectedTransactionRecord = {
   ledgerTransactionTypeId?: string;
   counterpartyFundingAccountId?: string;
   fundingAccountDirection?: FundingAccountDirection;
-  categoryId?: string;
-  memo?: string;
+  categoryId?: string | null;
+  memo?: string | null;
 };
 
 export abstract class CollectedTransactionStorePort {

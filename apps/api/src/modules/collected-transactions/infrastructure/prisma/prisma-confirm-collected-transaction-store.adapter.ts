@@ -38,6 +38,18 @@ import {
  * 유스케이스는 "확정에 필요한 회계 상태 전이"만 알고, 이 파일은 실제 Prisma include,
  * 금액 `Decimal` 변환, `updateMany` 기반 낙관적 잠금, 전표 라인 생성 세부사항을 책임집니다.
  */
+const subjectSelection = {
+  select: { id: true, ledgerId: true, subjectKind: true, isActive: true }
+} as const;
+const repaymentCategorySelection = {
+  select: {
+    ledgerId: true,
+    kind: true,
+    isActive: true,
+    defaultAccountSubject: subjectSelection
+  }
+} as const;
+
 const confirmationCollectedTransactionInclude = {
   period: {
     select: {
@@ -110,7 +122,9 @@ const confirmationCollectedTransactionInclude = {
           postedJournalEntryId: true,
           agreement: {
             select: {
-              liabilityAccountSubjectId: true
+              liabilityAccountSubject: subjectSelection,
+              interestExpenseCategory: repaymentCategorySelection,
+              feeExpenseCategory: repaymentCategorySelection
             }
           }
         }
@@ -197,6 +211,7 @@ function mapPrismaToConfirmationCollectedTransaction(
   // 유스케이스는 숫자 원화와 최소 관계 정보만 필요하므로 Prisma Decimal과 깊은 관계 구조를 여기서 평평하게 만든다.
   return {
     id: record.id,
+    updatedAt: record.updatedAt,
     ledgerId: record.ledgerId,
     occurredOn: record.occurredOn,
     title: record.title,
@@ -227,9 +242,7 @@ function mapPrismaToConfirmationCollectedTransaction(
           postedJournalEntryId:
             record.matchedPlanItem.linkedLiabilityRepayment
               .postedJournalEntryId,
-          liabilityAccountSubjectId:
-            record.matchedPlanItem.linkedLiabilityRepayment.agreement
-              .liabilityAccountSubjectId
+          ...record.matchedPlanItem.linkedLiabilityRepayment.agreement
         }
       : null,
     period: record.period
@@ -428,18 +441,29 @@ class PrismaConfirmTransactionContext extends ConfirmTransactionContext {
     tenantId: string;
     ledgerId: string;
     collectedTransactionId: string;
-    currentStatus: CollectedTransactionStatusValue;
+    expected: ConfirmationCollectedTransaction;
   }): Promise<{ count: number }> {
-    // 상태 조건을 포함한 updateMany로 선점한다.
-    // 갱신 건수가 0이면 다른 요청이 먼저 확정/정정/삭제한 것으로 보고 상위에서 충돌 처리한다.
+    // 같은 상태를 유지하는 수정도 감지한다. 같은 밀리초에 수정돼도 분개 원본이 일치해야 한다.
+    const { expected } = input;
     const result = await this.tx.collectedTransaction.updateMany({
       where: {
         id: input.collectedTransactionId,
         tenantId: input.tenantId,
         ledgerId: input.ledgerId,
-        status: {
-          in: [input.currentStatus]
-        }
+        status: { in: [expected.status] },
+        updatedAt: expected.updatedAt,
+        amount: expected.amount,
+        occurredOn: expected.occurredOn,
+        periodId: expected.period?.id ?? null,
+        ledgerTransactionTypeId: expected.ledgerTransactionType.id,
+        fundingAccountId: expected.fundingAccount.id,
+        counterpartyFundingAccountId:
+          expected.counterpartyFundingAccount?.id ?? null,
+        fundingAccountDirection: expected.fundingAccountDirection,
+        categoryId: expected.category?.id ?? null,
+        matchedPlanItemId: expected.matchedPlanItemId,
+        title: expected.title,
+        memo: expected.memo
       },
       data: {
         status: CollectedTransactionStatus.POSTED

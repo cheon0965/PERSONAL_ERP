@@ -107,7 +107,7 @@
 
 ## 보호 엔드포인트
 
-아래 엔드포인트는 기본적으로 Bearer 토큰이 필요합니다.
+아래 엔드포인트는 기본적으로 Bearer 토큰이 필요합니다. 사업장 업무 쓰기는 활성 멤버십, `ACTIVE` 또는 `TRIAL` 사업장, 활성 KRW 장부와 작업별 역할을 확인합니다. 계정 복구·사업장 전환 및 전역 관리 명령에는 별도 권한 정책을 적용합니다. 사업장 상태 변경은 전역 관리자 전용입니다.
 
 ### 인증/기준 데이터
 
@@ -494,7 +494,7 @@
 - contract: `CloseAccountingPeriodRequest -> CloseAccountingPeriodResponse`
 - 운영 기간을 잠그고 closing snapshot을 생성합니다.
 - 공식 `financial-statements`와 `carry-forwards`의 선행 조건입니다.
-- opening 연결, POSTED 전표별 차대변, closing line 합계와 `자산=부채+자본`이 모두 일치할 때만 잠금합니다.
+- opening 연결, 유효 전표별 차대변, closing line 합계와 `자산=부채+자본`이 모두 일치할 때만 잠금합니다.
 
 ### `POST /accounting-periods/:id/reopen`
 
@@ -620,12 +620,14 @@
 - 현재 작업 문맥의 Owner/Manager/Editor가 새 부채 계약을 생성할 수 있습니다.
 - 대출 기관, 상품명, 원금, 실행일, 만기일, 금리, 상환 방식, 기본 출금 자금수단, 부채 계정과목, 이자/수수료 카테고리를 관리합니다.
 - 같은 장부 안의 금융기관/상품명 조합은 normalized key 기준으로 중복을 막습니다.
+- 신규 계약에 `liabilityAccountSubjectId`를 지정하지 않으면 `2200 차입금`을 사용합니다. 해당 계정이 없으면 계약과 함께 생성하고, 이미 다른 용도로 사용 중이거나 비활성이면 `409 Conflict`로 알립니다. 이때 유효한 부채 계정과목을 명시할 수 있습니다.
+- 계약 등록은 대출금 입금이나 부채 발생 전표를 생성하지 않습니다. 장부 개시 이전 차입금은 첫 월 기초잔액에 포함하고 상환 전에 원장과 대조합니다.
 
 ### `PATCH /liabilities/:id`
 
 - contract: `UpdateLiabilityAgreementRequest -> LiabilityAgreementItem`
 - 현재 작업 문맥의 Owner/Manager/Editor가 부채 계약 기준 필드를 수정할 수 있습니다.
-- 이미 생성된 상환 일정이나 확정 전표는 이 계약 수정으로 소급 삭제하지 않습니다.
+- 계정 변경을 명시하지 않으면 기존 연결을 유지합니다. 기존 `2100 카드미지급금` 연결이나 미지정 상태를 일괄 전환하지 않으며 기존 전표도 바꾸지 않습니다.
 
 ### `POST /liabilities/:id/archive`
 
@@ -643,19 +645,19 @@
 
 - contract: `CreateLiabilityRepaymentScheduleRequest -> LiabilityRepaymentScheduleItem`
 - 원금 상환액, 이자, 수수료, 예정일을 입력해 상환 일정을 추가합니다.
-- 총액은 원금+이자+수수료 합계로 계산하며, 하나 이상의 금액은 0보다 커야 합니다.
+- 총액은 원금·이자·수수료의 합계입니다. 각 금액은 0 이상의 정수이고 하나 이상은 양수여야 합니다. 상환 원금 누계가 약정 원금을 넘는 요청은 동시에 들어온 경우에도 차단합니다.
 
 ### `PATCH /liabilities/:id/repayments/:repaymentId`
 
 - contract: `UpdateLiabilityRepaymentScheduleRequest -> LiabilityRepaymentScheduleItem`
-- 아직 계획 항목과 연결되지 않았고 전표 확정되지 않은 상환 일정만 수정할 수 있습니다.
-- 이미 전표 확정된 일정은 수정을 차단하고, 회계 조정은 전표 반전/정정 흐름을 사용합니다.
+- 계획과 전표에 연결되기 전인 일정을 수정할 수 있습니다. 반전한 상환은 일정의 `canRescheduleAfterReversal`이 참일 때 다시 준비할 수 있습니다. 새 상환일은 수집 가능한 월로 지정합니다. 저장 시 이전 계획은 `SKIPPED`, 일정은 `SCHEDULED`가 되며 원거래와 이전 계획의 연결은 보존합니다. 이후 계획을 다시 생성하고 새 거래를 확정합니다.
+- 상환 연결 전표는 직접 대체 정정을 차단합니다. 먼저 역분개로 상환 상태를 복원합니다.
 
 ### `POST /liabilities/:id/repayments/:repaymentId/generate-plan-item`
 
 - contract: response `GenerateLiabilityPlanItemResponse`
 - 상환 예정일이 최신 진행월 범위 안이면 계획 항목과 전표 준비 수집 거래를 함께 생성합니다.
-- 이후 수집 거래 확정 시 원금 상환은 부채 차변, 이자/수수료는 비용 차변, 출금 자금수단은 자산 대변으로 분리됩니다.
+- 수집 거래 확정 시 원금은 약정 부채 계정 차변, 이자와 수수료는 각각 연결된 비용 계정 차변으로 나누고 출금 자금수단에 총액을 대변으로 기록합니다. 원금이 있으면 현재 장부의 활성 부채 계정이 필요합니다. 미지정 원금은 카드미지급금으로 대체하지 않습니다.
 
 ### `GET /vehicles`
 
@@ -760,7 +762,7 @@
 - 현재 API 구현 이름은 `collected-transactions`이고, Web 화면 경로는 shorthand로 `/transactions`를 사용합니다.
 - 현재 응답은 `GET /collected-transactions` 목록 아이템 shape와 동일하게 매핑됩니다.
 - `ledgerTransactionTypeId`로 수입, 일반지출, 카드사용, 계좌이체, 카드대금결제 정책을 명시합니다. 기존 coarse `type`은 호환 입력과 응답으로 유지됩니다.
-- 이체와 카드대금은 `counterpartyFundingAccountId`와 기준 계정 관점의 `fundingAccountDirection`을 거래에 저장합니다.
+- 이체와 카드대금은 `counterpartyFundingAccountId`와 기준 계정 관점의 `fundingAccountDirection`을 거래에 저장합니다. `OUTFLOW`는 기준 계좌에서 상대 계좌로, `INFLOW`는 그 반대로 이동합니다. 일반 이체는 은행·현금 계좌 사이에서, 카드대금 결제는 은행·현금 계좌에서 카드로 처리합니다.
 - 계정·방향·카테고리 등 정책별 필수 기준이 완성된 거래만 `READY_TO_POST`가 되고, 누락 거래는 `REVIEWED`로 남습니다.
 - 기준 데이터 readiness가 부족한 경우에도 현재 구현은 저장 요청 자체를 일괄 차단하지는 않지만, Web은 `reference-data/readiness`를 기준으로 준비 부족 안내와 이동 링크를 함께 노출합니다.
 
@@ -775,6 +777,7 @@
 
 - contract: `UpdateCollectedTransactionRequest -> CollectedTransactionItem`
 - 미확정 상태(`COLLECTED`, `REVIEWED`, `READY_TO_POST`)의 수집 거래를 수정합니다.
+- `categoryId`와 `memo`를 생략하면 각각 기존 값을 유지하고 명시적으로 `null`을 보내면 지웁니다. 거래 성격과 기준 계좌가 같으면 생략한 거래 유형 ID를 유지합니다. 거래 유형과 기준 계좌가 그대로이면 상대 계좌와 방향도 생략 시 유지합니다. 이체의 상대 계좌나 방향을 명시적으로 `null`로 보내면 해당 값을 지웁니다. 저장할 값으로 전표 준비 상태를 다시 계산합니다.
 - 수정 후 거래일도 최신 진행월 범위 안에 있어야 하며, 이미 전표로 확정된 거래는 수정할 수 없습니다.
 - 차량 연료/정비 기록에서 생성된 연결 수집거래는 이 엔드포인트에서 직접 수정할 수 없습니다. 날짜/금액/분류 변경은 차량 연료/정비 수정 화면에서만 동기화합니다.
 
@@ -793,13 +796,15 @@
 - 계좌이체는 도착 자산 차변/출발 자산 대변, 카드대금은 카드미지급금 차변/결제 자산 대변으로 처리하며 두 정책 모두 손익에 영향을 주지 않습니다.
 - 연결된 `PlanItem`이 있으면 현재 구현은 해당 항목을 `CONFIRMED`로 갱신합니다.
 - 전표 번호는 현재 운영 기간의 원자적 sequence로 할당합니다.
+- 확정 중 원거래가 바뀌면 `409 Conflict`를 반환하고 전표 생성과 번호 할당을 함께 취소합니다. 최신 거래를 조회한 뒤 재시도합니다.
 - 같은 수집 거래 재확정, 전표 번호 경합, 잠금/상태 경합은 `409 Conflict` 또는 `400 Bad Request`로 정리합니다.
 
 ### `POST /collected-transactions/confirm-bulk`
 
 - contract: `BulkConfirmCollectedTransactionsRequest -> BulkConfirmCollectedTransactionsResponse`
 - `transactionIds`를 보내면 선택한 수집 거래 중 `READY_TO_POST` 상태만 전표로 일괄 확정합니다.
-- `transactionIds`를 비우면 현재 작업공간의 `READY_TO_POST` 수집 거래 전체를 거래일/생성일 순서로 확정합니다.
+- 명시한 목록이 `null`, 빈 배열이거나 공백뿐인 ID를 포함하면 전체 요청을 `400 Bad Request`로 거절합니다. 중복 ID는 앞뒤 공백을 제거한 뒤 한 번만 처리합니다.
+- `transactionIds` 필드를 생략한 경우에만 현재 작업공간의 `READY_TO_POST` 수집 거래 전체를 거래일/생성일 순서로 확정합니다.
 - 처리 결과는 행별 `CONFIRMED`, `SKIPPED`, `FAILED`와 생성된 전표 번호를 함께 반환하며, 선택 항목 중 전표 준비 상태가 아닌 거래는 `SKIPPED`로 남깁니다.
 
 ### `POST /recurring-rules`
@@ -845,10 +850,10 @@
 ### `POST /import-batches/files`
 
 - contract: `multipart/form-data(sourceKind, fundingAccountId, file, password?) -> ImportBatchItem`
-- 현재 파일첨부 업로드는 `IM_BANK_PDF`, `WOORI_BANK_HTML`, `WOORI_CARD_HTML` 원본 형식을 지원합니다.
+- 현재 파일첨부 업로드는 `IM_BANK_PDF`, `KB_KOOKMIN_BANK_PDF`, `WOORI_BANK_HTML`, `WOORI_CARD_HTML` 원본 형식을 지원합니다.
 - `WOORI_BANK_HTML`과 `WOORI_CARD_HTML`은 브라우저에서 열어 저장한 정적 HTML과 암호화된 VestMail 원본을 지원합니다. 암호화 원본은 `password` 숫자 6자리로 서버에서 동적 스크립트 실행 없이 SEED/CBC 복호화만 수행하며, 비밀번호와 원본 파일은 저장하지 않습니다.
-- `fundingAccountId`는 필수이며, 현재 워크스페이스의 활성 계좌/카드 자금수단이어야 합니다.
-- IM뱅크 PDF 거래내역은 raw bytes SHA-256 `fileHash`를 계산하고, PDF 텍스트 레이어와 좌표를 읽어 `ImportedRow.rawPayload.original/parsed` 구조로 변환합니다.
+- 파일 첨부 시 `fundingAccountId`는 필수입니다. IM뱅크·KB국민은행 PDF와 우리은행 HTML은 현재 장부의 활성 은행 계좌, 우리카드 HTML은 활성 카드에만 연결합니다.
+- IM뱅크·KB국민은행 PDF 거래내역은 raw bytes SHA-256 `fileHash`를 계산하고, PDF 텍스트 레이어와 좌표를 읽어 `ImportedRow.rawPayload.original/parsed` 구조로 변환합니다.
 - 텍스트 레이어가 없는 스캔/이미지 PDF는 OCR 미도입 범위로 명시 차단하며, `400 Bad Request`와 `code=SCANNED_PDF_TEXT_LAYER_MISSING`를 반환합니다.
 - 원본 PDF 파일 자체는 저장하지 않고, 파일명, 해시, 파싱된 행, 행 단위 원본/정규화 payload만 저장합니다.
 - PDF magic bytes, 확장자, content-type, 10MB 크기 제한을 검증합니다.
@@ -896,7 +901,7 @@
 - 선택 행이 없으면 현재 요청 배치의 등록 가능 행 전체를 대상으로 하고, 선택 행이 있으면 선택 목록만 처리합니다.
 - 요청에서 `type`을 비우면 현재 구현은 파싱된 입출금 방향으로 `DEPOSIT -> INCOME`, `WITHDRAWAL -> EXPENSE`를 자동 판정합니다.
 - `categoryId`와 `memo`는 일괄 기본값으로 쓰이며, `typeOptions[]`에 `{ type, categoryId?, memo? }`를 넘기면 실제 적용 거래유형별로 카테고리와 메모를 별도 지정할 수 있습니다.
-- 일괄 등록도 단건 collect와 같은 최신 진행월/초기화 지원 규칙을 따릅니다.
+- 일괄 등록도 단건 collect와 같은 최신 진행월/초기화 지원 규칙을 따릅니다. 웹은 필터와 선택 범위에 해당하는 등록 가능 행의 `rowIds`를 보냅니다. 배치에 연결된 자금수단이 없으면 일괄 등록용 자금수단을 별도로 선택해야 합니다.
 - 응답은 `202 Accepted`와 함께 일괄 등록 Job 상태를 반환합니다. 서버는 Job/행별 결과를 저장하며, 같은 워크스페이스에서는 동시에 하나의 일괄 등록 Job만 실행됩니다.
 - Job 실행 루프는 현재 API 프로세스 안에서 시작되고, 진행률과 결과는 DB에 남긴 뒤 배치 작업대에서 폴링합니다.
 - 운영월 자동 생성이 발생한 행의 Job 결과 메시지는 `운영 시작 전 기초 입력`과 `신규 계좌/카드 bootstrap` 사유를 구분해 남깁니다.
@@ -923,13 +928,15 @@
 ### `POST /journal-entries/:id/reverse`
 
 - contract: `ReverseJournalEntryRequest -> JournalEntryItem`
-- 기존 전표에 대한 reversal adjustment 전표를 생성합니다.
+- 기초·이월 전표는 직접 반전하거나 정정할 수 없습니다. 일반 전표는 원전표를 `REVERSED`로 표시하고 반전일에 차변과 대변을 바꾼 역분개 전표를 만듭니다. 반전일은 쓰기 가능한 기간에 속해야 합니다. 같은 달이면 원전표와 역분개가 상쇄됩니다. 이후 달에 반전하면 이전 마감액과 이월액을 유지합니다.
+- 반전 전표 자체는 다시 반전하거나 대체 정정할 수 없습니다. 원거래를 복원해야 한다면 새 거래를 등록합니다.
 - reversal 전표 번호는 period-local sequence로 할당하며, 이미 역분개된 전표나 경합은 `409 Conflict`로 정리합니다.
 
 ### `POST /journal-entries/:id/correct`
 
 - contract: `CorrectJournalEntryRequest -> JournalEntryItem`
-- 수정 사유와 line 입력으로 correction 전표를 생성합니다.
+- 수정 사유와 전체 분개를 받아 대체 전표를 생성하고 원전표를 `SUPERSEDED`로 변경합니다. 원전표와 같은 쓰기 가능 기간에만 정정할 수 있습니다. 다른 운영 월을 지정하면 `409 Conflict`를 반환합니다. 이월한 원기간을 변경하려면 이월 취소와 재오픈 조건을 먼저 확인합니다.
+- 상환 확정 전표는 `hasPostedRepayment=true`를 반환합니다. 이 경우 직접 정정하면 `409 Conflict`가 발생하므로 반전한 뒤 상환 일정을 다시 준비합니다.
 - correction 전표 번호는 period-local sequence로 할당하며, 상태/경합 충돌은 `409 Conflict`로 정리합니다.
 
 ### `POST /financial-statements/generate`
@@ -937,6 +944,7 @@
 - contract: `GenerateFinancialStatementSnapshotsRequest -> FinancialStatementsView`
 - 잠금된 운영 기간과 closing snapshot이 있을 때 공식 재무제표 snapshot을 생성하거나 갱신합니다.
 - closing line 재합계와 회계등식이 일치하지 않으면 공식 snapshot을 생성하지 않습니다.
+- 현금흐름 요약표에서 카드 사용액은 현금 유출에 포함하지 않습니다. 카드대금 납부 시 현금 유출을 반영합니다.
 - 재무상태표 자본에는 당기손익을 포함하고 순자산변동표의 기초 순자산은 해당 월 opening snapshot을 사용합니다.
 
 ### `POST /carry-forwards/generate`
@@ -960,9 +968,16 @@
 - contract: response `FundingAccountOverviewResponse | null`
 - 쿼리: `basis`, `periodId`, `fundingAccountId`
 - `basis=COLLECTED_TRANSACTIONS`는 월중 운영 판단용으로 수집 거래 기준 수입/지출/이체와 미확정 거래를 포함해 봅니다.
-- `basis=POSTED_JOURNALS`는 확정 전표 기준으로 POSTED 전표 라인만 읽어 공식 숫자에 반영된 자금 흐름을 확인합니다.
+- `basis=POSTED_JOURNALS`는 마감·재무제표와 같이 `POSTED`와 `REVERSED`를 각 전표의 소속 기간에 합산하고 대체된 `SUPERSEDED`는 제외합니다. 같은 달에 반전하면 원전표와 역분개가 상쇄되고, 다음 달에 반전하면 이전 마감액을 유지한 채 당월에만 역분개 효과가 발생합니다.
+- 내부 이체는 양쪽 자금수단의 입출금으로 반영하며 전체 순증감과 손익은 0원입니다.
 - 응답은 선택 기간, 선택 자금수단, 전체/선택 합계, 자금수단별 현황, 최근 월 추이, 카테고리별 breakdown, 거래 내역, 해석 경고를 포함합니다.
-- 자금수단 잔액은 opening/closing snapshot, 전표, 미확정 수집 거래를 조합한 현재 read model과 기간 기준 흐름을 분리해 제공합니다.
+- 상환 거래는 수집 기준에서 출금 총액으로 봅니다. 전표 기준에서는 부채 원금을 순흐름에만 반영하고 이자와 수수료를 비용으로 집계합니다. 원금 때문에 순흐름이 수입·지출·이체 합계와 다를 수 있습니다.
+- 현재 잔액의 기준은 선택한 월 말까지 유효한 자금수단별 기초·마감 스냅샷 또는 기초전표입니다. 이후 개시한 계좌의 잔액은 소급하지 않습니다. 기준 자료가 없으면 등록 초기액을 사용합니다. 기준일 이후 유효 전표와 아직 전표에 연결되지 않은 미확정 거래를 각각 한 번만 반영합니다.
+
+### 대시보드와 기간 전망의 계산 기준
+
+- 선택 월의 현금 잔액과 카드미지급금을 분리합니다. 수집 거래가 이미 잔액에 반영된 계획은 잔여액에서 제외합니다.
+- 진행월의 예상 월말 잔액은 대시보드에서 잔여 수입·지출까지 반영하고, 기간 전망에서 월 적립액을 추가 차감합니다. 잠금월은 마감 기준으로 고정하고 잔여 계획과 적립액을 추가하지 않습니다. 필요한 마감 스냅샷이 없으면 `409 Conflict`입니다.
 
 ## 현재 구현 흐름
 
@@ -1002,12 +1017,12 @@
 - `insurance-policies`, `liabilities`, `vehicles`도 개인 생활용 고정 데이터가 아니라 현재 워크스페이스/원장 기준 사업 운영 보조 자산 데이터만 반환합니다.
 - 쓰기 권한은 워크스페이스 membership role로 제어합니다.
 - `OWNER`, `MANAGER`: `admin_member.read`
-- `OWNER`: `admin_member.invite`, `admin_member.update_role`, `admin_member.update_status`, `admin_member.remove`, `admin_audit_log.read`
-- `OWNER`, `MANAGER`: `workspace_settings.update`, `admin_policy.read`, `operations_export.run`
+- `OWNER`: `admin_member.invite`, `admin_member.update_role`, `admin_member.update_status`, `admin_member.remove`, `admin_audit_log.read`, `admin_navigation.update`
+- `OWNER`, `MANAGER`: `workspace_settings.update`, `admin_policy.read`, `admin_navigation.read`, `operations_export.run`
 - `OWNER`, `MANAGER`, `EDITOR`, `VIEWER`: `workspace_settings.read`, `account_security.read`, `account_profile.update`, `account_security.change_password`, `account_security.revoke_session`, `operations_console.read`
-- `OWNER`, `MANAGER`: `funding_account.create`, `funding_account.update`, `category.create`, `category.update`, `insurance_policy.create`, `insurance_policy.update`, `insurance_policy.delete`, `vehicle.create`, `vehicle.update`, `accounting_period.open`, `recurring_rule.create`, `plan_item.generate`, `financial_statement.generate`, `carry_forward.generate`, `journal_entry.reverse`, `journal_entry.correct`
+- `OWNER`, `MANAGER`: `funding_account.create`, `funding_account.update`, `funding_account.delete`, `category.create`, `category.update`, `insurance_policy.create`, `insurance_policy.update`, `insurance_policy.delete`, `vehicle.create`, `vehicle.update`, `vehicle_fuel.create`, `vehicle_fuel.update`, `vehicle_fuel.delete`, `vehicle_maintenance.create`, `vehicle_maintenance.update`, `vehicle_maintenance.delete`, `accounting_period.open`, `recurring_rule.create`, `recurring_rule.update`, `recurring_rule.delete`, `plan_item.generate`, `financial_statement.generate`, `carry_forward.generate`, `journal_entry.reverse`, `journal_entry.correct`
 - `OWNER`: `accounting_period.close`, `accounting_period.reopen`, `carry_forward.cancel`
-- `OWNER`, `MANAGER`, `EDITOR`: `collected_transaction.create`, `collected_transaction.confirm`, `import_batch.upload`, `import_batch.delete`, `operations_note.create`
+- `OWNER`, `MANAGER`, `EDITOR`: `liability_agreement.create`, `liability_agreement.update`, `liability_agreement.archive`, `liability_repayment.create`, `liability_repayment.update`, `liability_repayment.generate_plan_item`, `collected_transaction.create`, `collected_transaction.update`, `collected_transaction.delete`, `collected_transaction.confirm`, `import_batch.upload`, `import_batch.cancel`, `import_batch.delete`, `operations_note.create`
 - `CollectedTransactionItem`, `RecurringRuleItem`, `JournalEntryItem`, `PlanItemsView`, `FinancialStatementsView`, `CarryForwardView`, `DashboardSummary`, `FundingAccountOverviewResponse`, `ForecastResponse`는 raw table 전체가 아니라 API view/projection shape를 응답합니다.
 - 예외적으로 `ImportBatchItem.rows[].rawPayload`는 업로드 검수 목적상 현재 응답에 포함됩니다.
 - 접근통제 실패는 `404` 또는 `401/403`으로 처리하고, 보안 이벤트 로그와 함께 남깁니다.

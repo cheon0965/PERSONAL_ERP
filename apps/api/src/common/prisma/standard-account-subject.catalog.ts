@@ -8,6 +8,7 @@ import {
 export const STANDARD_ACCOUNT_SUBJECT_CODES = {
   CASH_AND_DEPOSITS: '1010',
   CARD_PAYABLE: '2100',
+  BORROWINGS: '2200',
   NET_ASSETS: '3100',
   OPERATING_INCOME: '4100',
   SALES_INCOME: '4110',
@@ -25,6 +26,16 @@ export const STANDARD_ACCOUNT_SUBJECT_CODES = {
   DELIVERY_EXPENSE: '5200',
   INTEREST_EXPENSE: '5210',
   TAXES_AND_DUES: '5220'
+} as const;
+
+export const BORROWINGS_ACCOUNT_SUBJECT = {
+  code: STANDARD_ACCOUNT_SUBJECT_CODES.BORROWINGS,
+  name: '차입금',
+  statementType: AccountSubjectStatementType.BALANCE_SHEET,
+  normalSide: AccountNormalSide.CREDIT,
+  subjectKind: AccountSubjectKind.LIABILITY,
+  isSystem: true,
+  sortOrder: 21
 } as const;
 
 export const STANDARD_ACCOUNT_SUBJECT_CATALOG = [
@@ -46,6 +57,7 @@ export const STANDARD_ACCOUNT_SUBJECT_CATALOG = [
     isSystem: true,
     sortOrder: 20
   },
+  BORROWINGS_ACCOUNT_SUBJECT,
   {
     code: STANDARD_ACCOUNT_SUBJECT_CODES.NET_ASSETS,
     name: '순자산',

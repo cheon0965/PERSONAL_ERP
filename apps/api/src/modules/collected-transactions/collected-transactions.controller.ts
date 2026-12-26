@@ -135,6 +135,9 @@ export class CollectedTransactionsController {
         ),
         businessDate: dto.businessDate,
         fundingAccountId: dto.fundingAccountId,
+        ledgerTransactionTypeId: dto.ledgerTransactionTypeId,
+        counterpartyFundingAccountId: dto.counterpartyFundingAccountId,
+        fundingAccountDirection: dto.fundingAccountDirection,
         categoryId: dto.categoryId,
         memo: dto.memo
       });
@@ -215,6 +218,9 @@ export class CollectedTransactionsController {
         ),
         businessDate: dto.businessDate,
         fundingAccountId: dto.fundingAccountId,
+        ledgerTransactionTypeId: dto.ledgerTransactionTypeId,
+        counterpartyFundingAccountId: dto.counterpartyFundingAccountId,
+        fundingAccountDirection: dto.fundingAccountDirection,
         categoryId: dto.categoryId,
         memo: dto.memo
       });

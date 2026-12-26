@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import { useState } from 'react';
 import type { OperationsExportResult } from '@personal-erp/contracts';
 import { Box, Button, Chip, Grid, Stack, Typography } from '@mui/material';
@@ -21,6 +22,7 @@ import { readOperationsExportScopeLabel } from '../model/operations-labels';
 import { OperationsSectionNav } from '../components/operations-section-nav';
 
 export function OperationsExportsPage() {
+  const { canManage } = useWorkspaceAccess();
   const queryClient = useQueryClient();
   const [lastResult, setLastResult] = useState<OperationsExportResult | null>(
     null
@@ -213,7 +215,9 @@ export function OperationsExportsPage() {
                 </Typography>
                 <Button
                   variant="outlined"
-                  disabled={!item.enabled || exportMutation.isPending}
+                  disabled={
+                    !canManage || !item.enabled || exportMutation.isPending
+                  }
                   onClick={() => exportMutation.mutate({ scope: item.scope })}
                   sx={{ alignSelf: 'flex-start' }}
                 >

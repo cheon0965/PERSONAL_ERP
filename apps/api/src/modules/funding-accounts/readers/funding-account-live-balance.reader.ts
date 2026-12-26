@@ -5,9 +5,16 @@ import {
 } from '@personal-erp/money';
 import {
   CollectedTransactionStatus,
-  JournalEntrySourceKind,
-  type LedgerTransactionFlowKind
+  JournalEntrySourceKind
 } from '@prisma/client';
+import {
+  fundingBalanceChange,
+  projectCollectedFundingFlows
+} from '../../../common/accounting/funding-account-flow';
+import {
+  EFFECTIVE_JOURNAL_ENTRY_STATUSES,
+  isEffectiveJournalEntryStatus
+} from '../../../common/accounting/journal-entry-status';
 import {
   fromPrismaMoneyWon,
   type PrismaMoneyLike
@@ -29,7 +36,12 @@ type FundingAccountRecord = {
   bootstrapStatus?: 'NOT_REQUIRED' | 'PENDING' | 'COMPLETED';
 };
 
-type LiveFundingAccountRecord = Omit<FundingAccountRecord, 'balanceWon'> & {
+export type LiveFundingAccountRecord = Omit<
+  FundingAccountRecord,
+  'balanceWon'
+> & {
+  initialBalanceWon: number;
+  initialPeriodId: string | null;
   balanceWon: number;
 };
 
@@ -51,26 +63,19 @@ type FundingBalanceAnchor = {
   moment: Date;
 };
 
-const LIVE_BALANCE_TRANSACTION_STATUSES = [
+const LIVE_BALANCE_TRANSACTION_STATUSES = new Set<CollectedTransactionStatus>([
   CollectedTransactionStatus.COLLECTED,
   CollectedTransactionStatus.REVIEWED,
-  CollectedTransactionStatus.READY_TO_POST,
-  CollectedTransactionStatus.POSTED,
-  CollectedTransactionStatus.LOCKED
-] as const;
+  CollectedTransactionStatus.READY_TO_POST
+]);
 
-/**
- * 자금 계좌의 화면용 실시간 잔액을 계산합니다.
- *
- * 잔액의 유일한 출처는 오프닝/마감 스냅샷과 POSTED 전표 증감입니다.
- * 가장 최근 스냅샷을 anchor로 삼고, 그 이후의 전표와 미확정 수집 거래 증감을 더합니다.
- * `sourceKind`가 `OPENING_BALANCE`인 전표는 스냅샷에 이미 반영된 금액이므로 증감액에서 제외합니다.
- */
+/** 계좌별 기초액에 유효 전표와 미확정 수집 거래의 증감을 한 번씩 더한다. */
 export async function readWorkspaceFundingAccountLiveBalances(
   client: FundingAccountBalanceReadClient,
   scope: WorkspaceScope,
   input?: {
     includeInactive?: boolean;
+    before?: Date;
   }
 ): Promise<LiveFundingAccountRecord[]> {
   const accounts = (await client.account.findMany({
@@ -89,12 +94,6 @@ export async function readWorkspaceFundingAccountLiveBalances(
   }
 
   const accountIds = new Set(accounts.map((account) => account.id));
-  const storedBalanceByAccountId = new Map(
-    accounts.map((account) => [
-      account.id,
-      fromPrismaMoneyWon(account.balanceWon)
-    ])
-  );
 
   const [periods, accountSubjects, collectedTransactions, journalEntries] =
     await Promise.all([
@@ -126,6 +125,8 @@ export async function readWorkspaceFundingAccountLiveBalances(
         select: {
           id: true,
           fundingAccountId: true,
+          counterpartyFundingAccountId: true,
+          fundingAccountDirection: true,
           occurredOn: true,
           amount: true,
           status: true,
@@ -144,7 +145,8 @@ export async function readWorkspaceFundingAccountLiveBalances(
       client.journalEntry.findMany({
         where: {
           tenantId: scope.tenantId,
-          ledgerId: scope.ledgerId
+          ledgerId: scope.ledgerId,
+          status: { in: [...EFFECTIVE_JOURNAL_ENTRY_STATUSES] }
         },
         include: {
           lines: true
@@ -159,169 +161,164 @@ export async function readWorkspaceFundingAccountLiveBalances(
 
   const snapshotAnchorByAccountId = await buildSnapshotAnchorByAccountId(
     client,
-    periods,
+    periods.filter(
+      (period) => !input?.before || period.startDate < input.before
+    ),
     accountIds
   );
 
-  const chosenAnchorByAccountId = new Map<string, FundingBalanceAnchor>();
-
-  // 스냅샷 anchor가 있으면 그대로 사용하고, storedBalanceWon이 0인 계좌만 anchor 전환 대상이다.
-  for (const accountId of accountIds) {
-    const storedBalanceWon = storedBalanceByAccountId.get(accountId) ?? 0;
-    const snapshotAnchor = snapshotAnchorByAccountId.get(accountId) ?? null;
-
-    if (storedBalanceWon === 0 && snapshotAnchor) {
-      chosenAnchorByAccountId.set(accountId, snapshotAnchor);
-    }
-  }
-
-  if (chosenAnchorByAccountId.size === 0) {
-    return accounts.map((account) => ({
-      ...account,
-      balanceWon: storedBalanceByAccountId.get(account.id) ?? 0
-    }));
-  }
-
-  const journalDeltaByAccountId = new Map<string, number>();
-
-  // 확정 전표는 공식 잔액 변동이다. 기준점 이전 전표는 이미 스냅샷에 반영됐다고 보고 제외한다.
-  // `sourceKind`가 `OPENING_BALANCE`인 전표는 스냅샷에 이미 반영된 금액이므로 이중 반영을 막는다.
-  for (const journalEntry of journalEntries) {
-    if (journalEntry.status !== 'POSTED') {
+  // 등록 시 저장한 초기액과 같은 금액의 기초전표가 있으면 전표의 유효일과
+  // 금액을 사용한다. 더 최근의 계좌별 스냅샷이 있으면 그 금액이 우선한다.
+  const futureOpeningIds = new Set<string>();
+  const initialByAccountId = new Map<
+    string,
+    { periodId: string; moment: Date; balanceWon: number }
+  >();
+  for (const entry of journalEntries) {
+    if (
+      entry.sourceKind !== JournalEntrySourceKind.OPENING_BALANCE ||
+      !isEffectiveJournalEntryStatus(entry.status)
+    ) {
       continue;
     }
-
-    for (const line of journalEntry.lines) {
-      if (!line.fundingAccountId || !accountIds.has(line.fundingAccountId)) {
-        continue;
-      }
-
-      const anchor = chosenAnchorByAccountId.get(line.fundingAccountId);
-
-      // `OPENING_BALANCE` 전표는 스냅샷 기준점이 있을 때 이미 스냅샷에 반영된 금액이므로 제외한다.
-      if (
-        anchor &&
-        journalEntry.sourceKind === JournalEntrySourceKind.OPENING_BALANCE
-      ) {
-        continue;
-      }
-
-      if (
-        anchor &&
-        !isFundingBalanceEventAfterAnchor(
-          { moment: journalEntry.entryDate },
-          anchor
-        )
-      ) {
-        continue;
-      }
-
+    for (const line of entry.lines) {
+      const id = line.fundingAccountId;
       const subjectKind = accountSubjectKindById.get(line.accountSubjectId);
-      if (!subjectKind) {
+      if (!id || !accountIds.has(id) || !subjectKind) {
         continue;
       }
-
+      if (input?.before && entry.entryDate >= input.before) {
+        futureOpeningIds.add(id);
+        continue;
+      }
+      const previous = initialByAccountId.get(id);
       const delta = projectFundingBalanceJournalDelta({
         subjectKind,
         debitAmount: fromPrismaMoneyWon(line.debitAmount),
         creditAmount: fromPrismaMoneyWon(line.creditAmount)
       });
+      initialByAccountId.set(id, {
+        periodId: entry.periodId,
+        moment: entry.entryDate,
+        balanceWon:
+          previous?.periodId === entry.periodId
+            ? addMoneyWon(previous.balanceWon, delta)
+            : delta
+      });
+    }
+  }
 
-      journalDeltaByAccountId.set(
+  const balanceByAccountId = new Map<string, number>();
+  const effectiveDateByAccountId = new Map<string, Date>();
+  for (const account of accounts) {
+    const snapshot = snapshotAnchorByAccountId.get(account.id);
+    const initial = initialByAccountId.get(account.id);
+    const anchor =
+      snapshot && (!initial || snapshot.moment >= initial.moment)
+        ? snapshot
+        : initial;
+    balanceByAccountId.set(
+      account.id,
+      anchor?.balanceWon ??
+        (futureOpeningIds.has(account.id)
+          ? 0
+          : fromPrismaMoneyWon(account.balanceWon))
+    );
+    if (anchor) effectiveDateByAccountId.set(account.id, anchor.moment);
+  }
+
+  // endDate는 다음 달 1일이므로 마감일 경계에 걸리는 당일 거래도 포함한다.
+  function applyDelta(accountId: string, date: Date, delta: number) {
+    const balance = balanceByAccountId.get(accountId);
+    const effectiveDate = effectiveDateByAccountId.get(accountId);
+    if (
+      (input?.before && date >= input.before) ||
+      balance === undefined ||
+      (effectiveDate && date < effectiveDate)
+    )
+      return;
+    balanceByAccountId.set(accountId, addMoneyWon(balance, delta));
+  }
+
+  for (const entry of journalEntries) {
+    if (
+      !isEffectiveJournalEntryStatus(entry.status) ||
+      entry.sourceKind === JournalEntrySourceKind.OPENING_BALANCE ||
+      entry.sourceKind === JournalEntrySourceKind.CARRY_FORWARD
+    ) {
+      continue;
+    }
+    for (const line of entry.lines) {
+      const subjectKind = accountSubjectKindById.get(line.accountSubjectId);
+      if (!line.fundingAccountId || !subjectKind) continue;
+      applyDelta(
         line.fundingAccountId,
-        addMoneyWon(
-          journalDeltaByAccountId.get(line.fundingAccountId) ?? 0,
-          delta
-        )
+        entry.entryDate,
+        projectFundingBalanceJournalDelta({
+          subjectKind,
+          debitAmount: fromPrismaMoneyWon(line.debitAmount),
+          creditAmount: fromPrismaMoneyWon(line.creditAmount)
+        })
       );
     }
   }
 
-  const pendingDeltaByAccountId = new Map<string, number>();
-
-  // 아직 전표가 되지 않은 수집 거래도 운영 화면에서는 예상 잔액에 반영한다.
-  // `flowKind` 기준으로 수입은 +, 지출은 -를 계산한다.
+  const typeById = new Map(
+    accounts.map((account) => [account.id, account.type])
+  );
   for (const transaction of collectedTransactions) {
-    if (!accountIds.has(transaction.fundingAccountId)) {
-      continue;
-    }
-
     if (
-      transaction.status === CollectedTransactionStatus.POSTED ||
-      transaction.status === CollectedTransactionStatus.LOCKED
-    ) {
+      transaction.postedJournalEntry?.id ||
+      !LIVE_BALANCE_TRANSACTION_STATUSES.has(transaction.status)
+    )
       continue;
+    for (const flow of projectCollectedFundingFlows(transaction)) {
+      const type = typeById.get(flow.fundingAccountId);
+      if (!type || !flow.direction) continue;
+      const netFlowWon =
+        flow.direction === 'INFLOW'
+          ? flow.amountWon
+          : subtractMoneyWon(0, flow.amountWon);
+      applyDelta(
+        flow.fundingAccountId,
+        transaction.occurredOn,
+        fundingBalanceChange(type, netFlowWon)
+      );
     }
-
-    if (transaction.postedJournalEntry?.id) {
-      continue;
-    }
-
-    const delta = resolvePendingCollectedTransactionDelta(
-      fromPrismaMoneyWon(transaction.amount),
-      transaction.ledgerTransactionType.flowKind
-    );
-
-    if (delta === 0) {
-      continue;
-    }
-
-    const anchor = chosenAnchorByAccountId.get(transaction.fundingAccountId);
-
-    if (
-      anchor &&
-      !isFundingBalanceEventAfterAnchor(
-        { moment: normalizeDateOnlyMoment(transaction.occurredOn) },
-        anchor
-      )
-    ) {
-      continue;
-    }
-
-    pendingDeltaByAccountId.set(
-      transaction.fundingAccountId,
-      addMoneyWon(
-        pendingDeltaByAccountId.get(transaction.fundingAccountId) ?? 0,
-        delta
-      )
-    );
   }
 
   return accounts.map((account) => {
-    const storedBalanceWon = storedBalanceByAccountId.get(account.id) ?? 0;
-    const anchor = chosenAnchorByAccountId.get(account.id);
-
-    if (!anchor) {
-      return {
-        ...account,
-        balanceWon: storedBalanceWon
-      };
-    }
-
+    const initial = initialByAccountId.get(account.id);
     return {
       ...account,
-      balanceWon: sumMoneyWon([
-        anchor.balanceWon,
-        journalDeltaByAccountId.get(account.id) ?? 0,
-        pendingDeltaByAccountId.get(account.id) ?? 0
-      ])
+      balanceWon: balanceByAccountId.get(account.id) ?? 0,
+      initialBalanceWon:
+        initial?.balanceWon ?? fromPrismaMoneyWon(account.balanceWon),
+      initialPeriodId: initial?.periodId ?? periods.at(-1)?.id ?? null
     };
   });
 }
 
 export async function readWorkspaceCurrentFundingBalanceWon(
   client: FundingAccountBalanceReadClient,
-  scope: WorkspaceScope
+  scope: WorkspaceScope,
+  before: Date
 ) {
   const accounts = await readWorkspaceFundingAccountLiveBalances(
     client,
     scope,
     {
-      includeInactive: true
+      includeInactive: true,
+      before
     }
   );
 
-  return sumMoneyWon(accounts.map((account) => account.balanceWon));
+  // 카드 잔액은 미지급금이다. 마감 스냅샷과 같은 현금 기준을 사용한다.
+  return sumMoneyWon(
+    accounts
+      .filter((account) => account.type !== 'CARD')
+      .map((account) => account.balanceWon)
+  );
 }
 
 async function buildSnapshotAnchorByAccountId(
@@ -356,7 +353,7 @@ async function buildSnapshotAnchorByAccountId(
         applySnapshotAnchors({
           anchors,
           lines: closingLines,
-          moment: normalizeDateOnlyMoment(period.endDate),
+          moment: period.endDate,
           source: 'SNAPSHOT_CLOSING',
           accountIds
         });
@@ -379,7 +376,7 @@ async function buildSnapshotAnchorByAccountId(
       applySnapshotAnchors({
         anchors,
         lines: openingLines,
-        moment: normalizeDateOnlyMoment(period.startDate),
+        moment: period.startDate,
         source: 'SNAPSHOT_OPENING',
         accountIds
       });
@@ -432,38 +429,6 @@ function applySnapshotAnchors(input: {
   }
 }
 
-function isFundingBalanceEventAfterAnchor(
-  event: { moment: Date },
-  anchor: FundingBalanceAnchor
-) {
-  const momentDiff = event.moment.getTime() - anchor.moment.getTime();
-
-  if (momentDiff > 0) {
-    return true;
-  }
-
-  if (momentDiff < 0) {
-    return false;
-  }
-
-  // 같은 시점이면 스냅샷 이후 이벤트로 간주한다.
-  return true;
-}
-
-function resolvePendingCollectedTransactionDelta(
-  amountWon: number,
-  flowKind: LedgerTransactionFlowKind
-) {
-  switch (flowKind) {
-    case 'INCOME':
-      return amountWon;
-    case 'EXPENSE':
-      return subtractMoneyWon(0, amountWon);
-    default:
-      return 0;
-  }
-}
-
 function projectFundingBalanceJournalDelta(input: {
   subjectKind: 'ASSET' | 'LIABILITY' | 'EQUITY' | 'INCOME' | 'EXPENSE';
   debitAmount: number;
@@ -479,8 +444,4 @@ function projectFundingBalanceJournalDelta(input: {
     default:
       return subtractMoneyWon(input.debitAmount, input.creditAmount);
   }
-}
-
-function normalizeDateOnlyMoment(value: Date) {
-  return new Date(value.toISOString());
 }

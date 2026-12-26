@@ -54,7 +54,7 @@ GitHub 저장소 설정에는 아래 값을 둔다.
 - `sha-<commit 12자리>`: 롤백과 추적용 고정 태그
 - `latest`: `main` 또는 `master` push에서 CI가 통과한 경우
 
-수동 실행(`workflow_dispatch`)에서는 추가 `image_tag`와 `latest` 발행 여부를 선택할 수 있다.
+수동 실행(`workflow_dispatch`)에서는 브랜치와 관계없이 기본으로 고정 태그만 발행한다. `publish_latest=true`를 선택할 때만 `latest`를 추가한다. `image_tag`에는 `latest` 이외의 유효한 Docker 태그를 입력할 수 있다.
 
 운영 서버는 기존 `.deploy/compose.env`를 유지하되, 롤백 가능성을 위해 `IMAGE_TAG`를 `latest`보다 `sha-...` 태그로 지정하는 편이 안전하다.
 
@@ -210,6 +210,7 @@ ACCESS_TOKEN_TTL=15m
 REFRESH_TOKEN_TTL=7d
 EMAIL_VERIFICATION_TTL=30m
 PASSWORD_RESET_TTL=30m
+# 생략하면 EMAIL_VERIFICATION_TTL을 사용하며 둘 다 생략하면 30분이다.
 ```
 
 주의:
@@ -219,7 +220,7 @@ PASSWORD_RESET_TTL=30m
 
 ### 데모 계정, 관리자, 메일
 
-포트폴리오용 데모 계정은 API 내부 스케줄러가 한국시간 매일 04:00에 초기화한다. 이 작업은 `DEMO_EMAIL` 계정과 그 계정만 단독 소유한 데모 워크스페이스만 지우고 다시 시드한다.
+`DEMO_RESET_SCHEDULE_ENABLED=true`이면 API 스케줄러가 매일 한국 시간 04:00에 `DEMO_EMAIL` 계정과 그 계정만 멤버로 등록된 사업장을 삭제하고 데모 데이터를 다시 만든다. 다른 멤버가 있는 사업장은 삭제하지 않는다. 실제 사용자나 관리자 이메일을 `DEMO_EMAIL`에 지정하지 않는다.
 
 ```dotenv
 DEMO_EMAIL=demo@example.com
@@ -246,10 +247,10 @@ Gmail API를 쓸 때는 `MAIL_PROVIDER=gmail-api`로 바꾸고 Gmail 관련 값�
 
 ## 4. Compose 설정 검증
 
-환경 파일을 채운 뒤 먼저 설정만 검증한다.
+환경 파일을 채운 뒤 `--quiet`로 설정을 검증한다. 이 옵션을 생략하면 환경 변수에 넣은 비밀번호와 토큰이 콘솔에 출력될 수 있다.
 
 ```powershell
-docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml config
+docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml config --quiet
 ```
 
 이 단계에서 실패하면 컨테이너를 올리지 말고 `.deploy\compose.env`의 누락값부터 고친다.
@@ -420,16 +421,18 @@ reverse proxy 적용 후에는 `Set-Cookie`에 `__Host-refreshToken`, `Secure`, 
 
 ## 10. 첫 로그인과 스모크 체크
 
-`migrate` 컨테이너는 스키마 마이그레이션만 수행한다. 새 DB에 포트폴리오 데모 계정과 샘플 데이터를 넣으려면 API가 뜬 뒤 seed를 한 번 실행한다.
+`migrate` 컨테이너는 스키마 마이그레이션만 수행한다. 새 DB에 포트폴리오 데모 계정과 샘플 데이터를 넣으려면 API가 뜬 뒤 아래 두 명령 중 해당하는 명령을 한 번 실행한다.
+
+기존 DB에서 실행하면 `--reset` 없이도 데모 계정의 비밀번호가 바뀐다. `INITIAL_ADMIN_EMAIL`과 `INITIAL_ADMIN_PASSWORD`를 설정하면 해당 이메일의 기존 계정도 비밀번호가 갱신되고 전역 관리자 권한을 받는다. 대상 DB와 이메일을 확인한 뒤 실행한다.
 
 ```powershell
-docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml exec api node apps/api/dist/apps/api/prisma/seed.js --reset
+docker compose --env-file .deploy\compose.env -f docker-compose.prod.yml exec api node apps/api/dist/apps/api/prisma/seed.js
 ```
 
 Docker Desktop에서 컨테이너를 수동으로 띄웠다면 현재 컨테이너 이름 기준으로 실행한다.
 
 ```powershell
-docker exec personal-erp-api node apps/api/dist/apps/api/prisma/seed.js --reset
+docker exec personal-erp-api node apps/api/dist/apps/api/prisma/seed.js
 ```
 
 최소한 아래 흐름은 직접 확인한다.

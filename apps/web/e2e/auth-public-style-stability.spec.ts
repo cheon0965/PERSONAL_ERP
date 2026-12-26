@@ -1,3 +1,4 @@
+import { e2eNavigationTree } from './support/navigation-fixtures';
 import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 import type { DashboardSummary } from '@personal-erp/contracts';
@@ -137,7 +138,7 @@ test('keeps public and login styles valid after login and logout', async ({
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ items: [] })
+        body: JSON.stringify(e2eNavigationTree)
       });
       return;
     }

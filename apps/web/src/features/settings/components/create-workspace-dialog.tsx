@@ -14,12 +14,10 @@ import {
   TextField
 } from '@mui/material';
 import type { CreateWorkspaceRequest } from '@personal-erp/contracts';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
-import { authWorkspacesQueryKey } from '@/features/auth/api/auth.api';
 import { readErrorUserMessage } from '@/shared/api/fetch-json';
 import { useAuthSession } from '@/shared/auth/auth-provider';
-import { workspaceSettingsQueryKey } from '../api/settings.api';
 
 type CreateWorkspaceDialogProps = {
   open: boolean;
@@ -36,7 +34,6 @@ export function CreateWorkspaceDialog({
   onCreated
 }: CreateWorkspaceDialogProps) {
   const router = useRouter();
-  const queryClient = useQueryClient();
   const { createWorkspace } = useAuthSession();
   const [slugEdited, setSlugEdited] = React.useState(false);
   const [form, setForm] = React.useState<CreateWorkspaceRequest>(() =>
@@ -54,12 +51,7 @@ export function CreateWorkspaceDialog({
 
   const mutation = useMutation({
     mutationFn: (input: CreateWorkspaceRequest) => createWorkspace(input),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: authWorkspacesQueryKey });
-      await queryClient.invalidateQueries({
-        queryKey: workspaceSettingsQueryKey
-      });
-      queryClient.clear();
+    onSuccess: () => {
       onCreated?.();
       onClose();
       router.refresh();
@@ -71,7 +63,7 @@ export function CreateWorkspaceDialog({
     normalizedForm.tenantName.length > 0 &&
     /^[a-z0-9-]{3,40}$/.test(normalizedForm.tenantSlug) &&
     normalizedForm.ledgerName.length > 0 &&
-    /^[A-Z]{3}$/.test(normalizedForm.baseCurrency) &&
+    normalizedForm.baseCurrency === defaultCurrency &&
     normalizedForm.timezone.length >= 3 &&
     (!normalizedForm.openedFromYearMonth ||
       /^\d{4}-\d{2}$/.test(normalizedForm.openedFromYearMonth));
@@ -164,12 +156,7 @@ export function CreateWorkspaceDialog({
                 fullWidth
                 label="기준 통화"
                 value={form.baseCurrency}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    baseCurrency: event.target.value.toUpperCase()
-                  }))
-                }
+                slotProps={{ input: { readOnly: true } }}
               />
             </Grid>
             <Grid size={{ xs: 12, md: 6 }}>
@@ -223,7 +210,7 @@ function normalizeWorkspaceForm(
     tenantName: input.tenantName.trim().replace(/\s+/g, ' '),
     tenantSlug: input.tenantSlug.trim().toLowerCase(),
     ledgerName: input.ledgerName.trim().replace(/\s+/g, ' '),
-    baseCurrency: input.baseCurrency.trim().toUpperCase(),
+    baseCurrency: defaultCurrency,
     timezone: input.timezone.trim(),
     openedFromYearMonth: input.openedFromYearMonth?.trim() || undefined
   };

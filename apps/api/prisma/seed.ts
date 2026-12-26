@@ -70,7 +70,8 @@ const DEMO_CLOSED_THROUGH_YEAR_MONTH = '2026-03';
 
 const DEMO_ACCOUNT_SUBJECT_CODES = {
   cash: STANDARD_ACCOUNT_SUBJECT_CODES.CASH_AND_DEPOSITS,
-  liability: STANDARD_ACCOUNT_SUBJECT_CODES.CARD_PAYABLE,
+  cardPayable: STANDARD_ACCOUNT_SUBJECT_CODES.CARD_PAYABLE,
+  borrowings: STANDARD_ACCOUNT_SUBJECT_CODES.BORROWINGS,
   equity: STANDARD_ACCOUNT_SUBJECT_CODES.NET_ASSETS,
   income: STANDARD_ACCOUNT_SUBJECT_CODES.OPERATING_INCOME,
   expense: STANDARD_ACCOUNT_SUBJECT_CODES.OPERATING_EXPENSE
@@ -2021,7 +2022,7 @@ async function ensureDemoLiabilityAgreements(
     where: {
       tenantId,
       ledgerId,
-      code: DEMO_ACCOUNT_SUBJECT_CODES.liability,
+      code: DEMO_ACCOUNT_SUBJECT_CODES.borrowings,
       isActive: true
     },
     select: {
@@ -2075,7 +2076,6 @@ async function ensureDemoLiabilityAgreements(
           },
           data: {
             defaultFundingAccountId,
-            liabilityAccountSubjectId: liabilityAccountSubject.id,
             interestExpenseCategoryId,
             feeExpenseCategoryId,
             lenderName: agreement.lenderName,

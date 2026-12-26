@@ -1,5 +1,7 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
+
 import * as React from 'react';
 import type { Route } from 'next';
 import Link from 'next/link';
@@ -72,7 +74,7 @@ const vehicleMaintenanceFormSchema = z.object({
   vehicleId: z.string().trim().min(1, '차량을 선택해 주세요.'),
   performedOn: z.string().trim().min(1, '정비일을 입력해 주세요.'),
   odometerKm: z.coerce
-    .number()
+    .number<number>()
     .int()
     .min(0, '정비 시점 주행거리는 0 이상이어야 합니다.'),
   category: z.enum(vehicleMaintenanceCategoryValues),
@@ -228,12 +230,7 @@ export function VehicleMaintenanceForm({
       );
 
       if (!webRuntime.demoFallbackEnabled) {
-        await queryClient.invalidateQueries({
-          queryKey: vehicleMaintenanceLogsQueryKey
-        });
-        await queryClient.invalidateQueries({
-          queryKey: vehicleOperatingSummaryQueryKey
-        });
+        await invalidateWorkspaceQueries(queryClient, 'transactions');
       }
     }
   });

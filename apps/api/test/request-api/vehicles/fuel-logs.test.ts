@@ -238,6 +238,74 @@ test('POST /vehicles/:id/fuel-logs can create a linked collected transaction whe
   }
 });
 
+test('Vehicle fuel logs use the payment account to select the expense policy on create and update', async () => {
+  const context = await createRequestTestContext();
+  try {
+    addOpenMarchVehicleAccountingPeriod(context);
+    context.state.accounts.push({
+      ...context.state.accounts[0]!,
+      id: 'card-test',
+      type: 'CARD',
+      linkedAccountSubjectId: 'as-1-2100'
+    });
+    context.state.ledgerTransactionTypes.push({
+      ...context.state.ledgerTransactionTypes[0]!,
+      id: 'ltt-card-test',
+      code: 'CARD_SPEND',
+      flowKind: 'EXPENSE',
+      postingPolicyKey: 'CARD_SPEND'
+    });
+    const before = context.state.collectedTransactions.length;
+    const body = {
+      filledOn: '2026-03-26',
+      odometerKm: 58_980,
+      liters: 42.1,
+      amountWon: 73_000,
+      unitPriceWon: 1734,
+      isFullTank: true,
+      accountingLink: { fundingAccountId: 'card-test', categoryId: 'cat-1c' }
+    };
+    const path = '/vehicles/vehicle-1/fuel-logs';
+    const headers = context.authHeaders();
+    const invalid = await context.request(path, {
+      method: 'POST',
+      headers,
+      body: {
+        ...body,
+        accountingLink: { ...body.accountingLink, categoryId: 'cat-1b' }
+      }
+    });
+    assert.equal(invalid.status, 404);
+    assert.equal(context.state.collectedTransactions.length, before);
+    const created = await context.request(path, {
+      method: 'POST',
+      headers,
+      body
+    });
+    assert.equal(created.status, 201);
+    const linked = context.state.collectedTransactions.at(-1)!;
+    assert.equal(linked.ledgerTransactionTypeId, 'ltt-card-test');
+    const updated = await context.request(
+      `${path}/${(created.body as { id: string }).id}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: {
+          ...body,
+          accountingLink: { ...body.accountingLink, fundingAccountId: 'acc-1' }
+        }
+      }
+    );
+    assert.equal(updated.status, 200);
+    assert.equal(context.state.collectedTransactions.length, before + 1);
+    const current = context.state.collectedTransactions.at(-1)!;
+    assert.equal(current.id, linked.id);
+    assert.equal(current.ledgerTransactionTypeId, 'ltt-1-expense');
+  } finally {
+    await context.close();
+  }
+});
+
 test('PATCH /collected-transactions/:id rejects direct updates for vehicle-linked collected transactions', async () => {
   const context = await createRequestTestContext();
 

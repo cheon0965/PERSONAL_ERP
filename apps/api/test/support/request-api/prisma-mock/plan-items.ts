@@ -40,7 +40,7 @@ export function createPlanItemsPrismaMock(
           tenantId?: string;
           ledgerId?: string;
           periodId?: string;
-          status?: PlanItemStatus;
+          status?: PlanItemStatus | { in: PlanItemStatus[] };
           plannedAmount?: number;
           plannedDate?: {
             gte?: Date;
@@ -58,12 +58,15 @@ export function createPlanItemsPrismaMock(
         select?: {
           id?: boolean;
           title?: boolean;
+          status?: boolean;
+          matchedCollectedTransaction?: unknown;
           plannedAmount?: boolean;
           plannedDate?: boolean;
           fundingAccountId?: boolean;
           counterpartyFundingAccountId?: boolean;
           fundingAccountDirection?: boolean;
           ledgerTransactionTypeId?: boolean;
+          ledgerTransactionType?: { select: { flowKind: boolean } };
           categoryId?: boolean;
         };
         orderBy?: Array<{
@@ -84,7 +87,9 @@ export function createPlanItemsPrismaMock(
               candidate.periodId === args.where.periodId;
             const matchesStatus =
               args.where?.status === undefined ||
-              candidate.status === args.where.status;
+              (typeof args.where.status === 'string'
+                ? candidate.status === args.where.status
+                : args.where.status.in.includes(candidate.status));
             const matchesPlannedAmount =
               args.where?.plannedAmount === undefined ||
               candidate.plannedAmount === args.where.plannedAmount;
@@ -153,6 +158,16 @@ export function createPlanItemsPrismaMock(
           return {
             ...(args.select.id ? { id: candidate.id } : {}),
             ...(args.select.title ? { title: candidate.title } : {}),
+            ...(args.select.status ? { status: candidate.status } : {}),
+            ...(args.select.matchedCollectedTransaction
+              ? {
+                  matchedCollectedTransaction:
+                    state.collectedTransactions.find(
+                      (transaction) =>
+                        transaction.matchedPlanItemId === candidate.id
+                    ) ?? null
+                }
+              : {}),
             ...(args.select.plannedAmount
               ? { plannedAmount: candidate.plannedAmount }
               : {}),
@@ -172,6 +187,13 @@ export function createPlanItemsPrismaMock(
               ? {
                   fundingAccountDirection:
                     candidate.fundingAccountDirection ?? null
+                }
+              : {}),
+            ...(args.select.ledgerTransactionType
+              ? {
+                  ledgerTransactionType: state.ledgerTransactionTypes.find(
+                    (type) => type.id === candidate.ledgerTransactionTypeId
+                  )
                 }
               : {}),
             ...(args.select.ledgerTransactionTypeId

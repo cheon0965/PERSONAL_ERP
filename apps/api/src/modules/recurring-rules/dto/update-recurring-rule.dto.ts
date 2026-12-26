@@ -59,12 +59,12 @@ export class UpdateRecurringRuleDto implements UpdateRecurringRuleRequest {
   dayOfMonth?: number;
 
   @ApiProperty()
-  @IsDateString()
+  @IsDateString({ strict: true })
   startDate!: string;
 
   @ApiProperty({ required: false })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   endDate?: string;
 
   @ApiProperty({ required: false })

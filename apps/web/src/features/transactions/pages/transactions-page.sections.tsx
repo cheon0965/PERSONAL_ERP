@@ -1,3 +1,4 @@
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import Link from 'next/link';
 import * as React from 'react';
 import {
@@ -25,6 +26,7 @@ import {
 } from '@/shared/ui/data-table-card';
 import { GridActionCell, GridStackCell } from '@/shared/ui/data-grid-cell';
 import { appLayout } from '@/shared/ui/layout-metrics';
+import type { GridFilter } from '@/shared/ui/use-grid-filtered-rows';
 import { ResponsiveFilterPanel } from '@/shared/ui/responsive-filter-panel';
 import { resolveStatusLabel, StatusChip } from '@/shared/ui/status-chip';
 import {
@@ -50,6 +52,7 @@ export function TransactionsTableSection({
   currentPeriod,
   collectingPeriods,
   rows,
+  gridFilter,
   journalEntriesById,
   keyword,
   fundingAccountName,
@@ -78,6 +81,7 @@ export function TransactionsTableSection({
   currentPeriod: AccountingPeriodItem | null;
   collectingPeriods: AccountingPeriodItem[];
   rows: CollectedTransactionItem[];
+  gridFilter: GridFilter<CollectedTransactionItem>;
   journalEntriesById: Map<string, JournalEntryItem>;
   keyword: string;
   fundingAccountName: string;
@@ -103,6 +107,7 @@ export function TransactionsTableSection({
   onEdit: (transaction: CollectedTransactionItem) => void;
   onDelete: (transaction: CollectedTransactionItem) => void;
 }) {
+  const { canEdit: canWrite } = useWorkspaceAccess();
   const activeFilterCount = [
     keyword,
     fundingAccountName,
@@ -151,7 +156,7 @@ export function TransactionsTableSection({
         row.postingStatus
       );
 
-      if (canEdit || canDelete || canConfirm) {
+      if (canWrite && (canEdit || canDelete || canConfirm)) {
         return (
           <GridStackCell>
             <GridActionCell>
@@ -230,6 +235,7 @@ export function TransactionsTableSection({
       );
     },
     [
+      canWrite,
       confirmPending,
       confirmingTransactionId,
       journalEntriesById,
@@ -342,6 +348,7 @@ export function TransactionsTableSection({
   return (
     <DataTableCard
       title="수집 거래 목록"
+      gridFilter={gridFilter}
       description={
         hasCollectingPeriod
           ? `${periodScopeLabel} 최신 진행월의 수집 거래를 한 곳에서 검토하고 전표 준비 흐름으로 넘깁니다.`
@@ -435,7 +442,10 @@ export function TransactionsTableSection({
                 size="small"
                 variant="contained"
                 disabled={
-                  bulkConfirmPending || confirmPending || bulkConfirmCount === 0
+                  !canWrite ||
+                  bulkConfirmPending ||
+                  confirmPending ||
+                  bulkConfirmCount === 0
                 }
                 onClick={onBulkConfirm}
               >
@@ -534,10 +544,12 @@ export function TransactionsTableSection({
         />
       )}
       mobileEmptyLabel="표시할 수집 거래가 없습니다."
-      checkboxSelection
+      checkboxSelection={canWrite}
       rowSelectionModel={rowSelectionModel}
       onRowSelectionModelChange={handleRowSelectionModelChange}
-      isRowSelectable={(params) => canConfirmCollectedTransaction(params.row)}
+      isRowSelectable={(params) =>
+        canWrite && canConfirmCollectedTransaction(params.row)
+      }
     />
   );
 }

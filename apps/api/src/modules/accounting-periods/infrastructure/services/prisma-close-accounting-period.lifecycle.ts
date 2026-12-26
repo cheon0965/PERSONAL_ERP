@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import {
   conflictError,
@@ -15,15 +16,18 @@ import {
   AccountingPeriodStatus,
   BalanceSnapshotKind,
   CollectedTransactionStatus,
-  JournalEntryStatus,
   Prisma
 } from '@prisma/client';
+import { EFFECTIVE_JOURNAL_ENTRY_STATUSES } from '../../../../common/accounting/journal-entry-status';
 import { requireCurrentWorkspace } from '../../../../common/auth/required-workspace.util';
 import { readWorkspaceActorRef } from '../../../../common/auth/workspace-actor-ref.util';
 import { assertWorkspaceActionAllowed } from '../../../../common/auth/workspace-action.policy';
 import { OperationalAuditPublisher } from '../../../../common/infrastructure/operational/operational-audit-publisher.service';
 import { publishPeriodStatusHistoryAudit } from '../../../../common/infrastructure/operational/period-status-history-audit';
-import { fromPrismaMoneyWon } from '../../../../common/money/prisma-money';
+import {
+  fromPrismaMoneyWon,
+  type PrismaMoneyLike
+} from '../../../../common/money/prisma-money';
 import { PrismaService } from '../../../../common/prisma/prisma.service';
 import { AccountingPeriodReaderPort } from '../../application/ports/accounting-period-reader.port';
 import { mapAccountingPeriodRecordToItem } from '../../application/mappers/accounting-period.mapper';
@@ -32,6 +36,8 @@ import { normalizeOptionalText } from '../../domain/accounting-period.policy';
 import { assertAccountingPeriodCanBeClosed } from '../../domain/accounting-period-transition.policy';
 import {
   aggregateClosingSnapshotLines,
+  assertCarryForwardBalances,
+  buildCarryForwardLines,
   assertClosingSnapshotIntegrity,
   assertPostedJournalEntriesBalanced,
   summarizeClosingSnapshot
@@ -45,7 +51,7 @@ import {
  * 운영 기간을 LOCKED로 전환하고 공식 마감 스냅샷을 생성하는 월마감 유스케이스입니다.
  *
  * 마감 스냅샷은 재무제표와 차기 이월의 기준 데이터가 되므로, 미확정 수집 거래가 없는지 확인하고
- * 기초 잔액과 POSTED 전표만 집계합니다. 상태를 먼저 CLOSING으로 선점하는 이유는 같은 월을
+ * 기초 잔액과 역분개된 원전표를 포함한 유효 전표를 집계합니다. 상태를 먼저 CLOSING으로 선점하는 이유는 같은 월을
  * 두 요청이 동시에 잠그며 서로 다른 스냅샷을 만드는 상황을 막기 위해서입니다.
  */
 @Injectable()
@@ -82,22 +88,10 @@ export class PrismaCloseAccountingPeriodLifecycle {
 
     const { closingSnapshot, closingLineDrafts, createdStatusHistory } =
       await this.prisma.$transaction(async (tx) => {
-        const currentPeriod = await tx.accountingPeriod.findFirst({
-          where: {
-            id: period.id,
-            tenantId: workspace.tenantId,
-            ledgerId: workspace.ledgerId
-          }
-        });
-
-        if (!currentPeriod) {
-          throw notFoundError('마감할 운영 기간을 찾을 수 없습니다.');
-        }
-
-        assertAccountingPeriodCanBeClosed(currentPeriod.status);
-
-        // 먼저 CLOSING 상태로 선점해 동일 기간을 두 사용자가 동시에 마감하는 상황을 막는다.
-        // 아래 updateMany는 현재 상태까지 조건에 넣어 낙관적 잠금 역할을 한다.
+        assertAccountingPeriodCanBeClosed(period.status);
+        // MySQL REPEATABLE READ에서 일반 조회가 먼저 실행되면 잠금 대기 중
+        // 커밋된 전표가 보이지 않는다. 상태 선점이 첫 쿼리여야 한다.
+        const currentPeriod = period;
         const claimedPeriod = await tx.accountingPeriod.updateMany({
           where: {
             id: currentPeriod.id,
@@ -194,7 +188,7 @@ export class PrismaCloseAccountingPeriodLifecycle {
                 tenantId: workspace.tenantId,
                 ledgerId: workspace.ledgerId,
                 periodId: currentPeriod.id,
-                status: JournalEntryStatus.POSTED
+                status: { in: [...EFFECTIVE_JOURNAL_ENTRY_STATUSES] }
               }
             },
             include: {
@@ -219,7 +213,7 @@ export class PrismaCloseAccountingPeriodLifecycle {
               tenantId: workspace.tenantId,
               ledgerId: workspace.ledgerId,
               periodId: currentPeriod.id,
-              status: JournalEntryStatus.POSTED
+              status: { in: [...EFFECTIVE_JOURNAL_ENTRY_STATUSES] }
             },
             include: {
               lines: true
@@ -261,21 +255,19 @@ export class PrismaCloseAccountingPeriodLifecycle {
         );
 
         assertPostedJournalEntriesBalanced(
-          postedJournalEntries
-            .filter((entry) => entry.status === JournalEntryStatus.POSTED)
-            .map((entry) => ({
-              entryNumber: entry.entryNumber,
-              debitAmount: entry.lines.reduce(
-                (total, line) =>
-                  addMoneyWon(total, fromPrismaMoneyWon(line.debitAmount)),
-                0
-              ),
-              creditAmount: entry.lines.reduce(
-                (total, line) =>
-                  addMoneyWon(total, fromPrismaMoneyWon(line.creditAmount)),
-                0
-              )
-            }))
+          postedJournalEntries.map((entry) => ({
+            entryNumber: entry.entryNumber,
+            debitAmount: entry.lines.reduce(
+              (total, line) =>
+                addMoneyWon(total, fromPrismaMoneyWon(line.debitAmount)),
+              0
+            ),
+            creditAmount: entry.lines.reduce(
+              (total, line) =>
+                addMoneyWon(total, fromPrismaMoneyWon(line.creditAmount)),
+              0
+            )
+          }))
         );
 
         // 기초 잔액과 확정 전표 라인을 계정과목/자금수단 단위로 합산해
@@ -292,7 +284,7 @@ export class PrismaCloseAccountingPeriodLifecycle {
             debitAmount: fromPrismaMoneyWon(line.debitAmount),
             creditAmount: fromPrismaMoneyWon(line.creditAmount)
           }))
-        });
+        }).map((line) => ({ ...line, id: randomUUID() }));
         const totals = summarizeClosingSnapshot(closingLineDrafts);
         assertClosingSnapshotIntegrity({
           snapshot: totals,
@@ -314,6 +306,7 @@ export class PrismaCloseAccountingPeriodLifecycle {
 
         await tx.balanceSnapshotLine.createMany({
           data: closingLineDrafts.map((line) => ({
+            id: line.id,
             snapshotKind: BalanceSnapshotKind.CLOSING,
             closingSnapshotId: createdSnapshot.id,
             accountSubjectId: line.accountSubjectId,
@@ -371,8 +364,8 @@ export class PrismaCloseAccountingPeriodLifecycle {
       period: mapAccountingPeriodRecordToItem(refreshedPeriod),
       closingSnapshot: mapClosingSnapshotRecordToItem({
         ...closingSnapshot,
-        lines: closingLineDrafts.map((line, index) => ({
-          id: `closing-line-${index + 1}`,
+        lines: closingLineDrafts.map((line) => ({
+          id: line.id,
           accountSubjectCode: line.accountSubjectCode,
           accountSubjectName: line.accountSubjectName,
           fundingAccountName: line.fundingAccountName,
@@ -404,10 +397,30 @@ async function assertOpeningBalanceChain(
     };
     openingBalanceSnapshot: {
       sourceKind: string;
+      lines: Array<{
+        accountSubjectId: string;
+        fundingAccountId: string | null;
+        balanceAmount: PrismaMoneyLike;
+      }>;
     };
   }
 ) {
   if (input.openingBalanceSnapshot.sourceKind === 'INITIAL_SETUP') {
+    const earlier = await tx.accountingPeriod.findFirst({
+      where: {
+        tenantId: input.tenantId,
+        ledgerId: input.ledgerId,
+        OR: [
+          { year: { lt: input.period.year } },
+          { year: input.period.year, month: { lt: input.period.month } }
+        ]
+      },
+      select: { id: true }
+    });
+    if (earlier)
+      throw validationError(
+        '첫 운영 월 이후에는 전월 마감에서 이월한 기초 잔액이 필요합니다.'
+      );
     return;
   }
 
@@ -440,8 +453,12 @@ async function assertOpeningBalanceChain(
       where: {
         periodId: carryForwardRecord.fromPeriodId
       },
-      select: {
-        id: true
+      include: {
+        lines: {
+          include: {
+            accountSubject: { select: { code: true, subjectKind: true } }
+          }
+        }
       }
     })
   ]);
@@ -467,6 +484,54 @@ async function assertOpeningBalanceChain(
       '차기 이월 기록의 원천 마감 스냅샷 연결이 올바르지 않습니다.'
     );
   }
+
+  const closingLines = sourceClosingSnapshot.lines.map((line) => ({
+    ...line,
+    balanceAmount: fromPrismaMoneyWon(line.balanceAmount),
+    accountSubjectKind: line.accountSubject.subjectKind
+  }));
+  const periodPnLAmount = fromPrismaMoneyWon(
+    sourceClosingSnapshot.periodPnLAmount
+  );
+  assertClosingSnapshotIntegrity({
+    snapshot: {
+      totalAssetAmount: fromPrismaMoneyWon(
+        sourceClosingSnapshot.totalAssetAmount
+      ),
+      totalLiabilityAmount: fromPrismaMoneyWon(
+        sourceClosingSnapshot.totalLiabilityAmount
+      ),
+      totalEquityAmount: fromPrismaMoneyWon(
+        sourceClosingSnapshot.totalEquityAmount
+      ),
+      periodPnLAmount
+    },
+    lines: closingLines
+  });
+  const netAssetsSubject =
+    periodPnLAmount !== 0
+      ? await tx.accountSubject.findFirst({
+          where: {
+            tenantId: input.tenantId,
+            ledgerId: input.ledgerId,
+            code: '3100',
+            subjectKind: 'EQUITY'
+          },
+          select: { id: true }
+        })
+      : null;
+  assertCarryForwardBalances(
+    buildCarryForwardLines({
+      closingLines,
+      periodPnLAmount,
+      netAssetsAccountSubjectId: netAssetsSubject?.id
+    }),
+    input.openingBalanceSnapshot.lines.map((line) => ({
+      accountSubjectId: line.accountSubjectId,
+      fundingAccountId: line.fundingAccountId,
+      balanceAmount: fromPrismaMoneyWon(line.balanceAmount)
+    }))
+  );
 }
 
 function readOpeningBalanceSubjectKind(subjectKind: string) {

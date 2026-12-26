@@ -13,6 +13,7 @@ import type {
 } from '@personal-erp/contracts';
 import { buildErrorFeedback } from '@/shared/api/fetch-json';
 import { useAuthSession } from '@/shared/auth/auth-provider';
+import { readWorkspaceAccess } from '@/shared/auth/workspace-access';
 import { membershipRoleLabelMap } from '@/shared/auth/auth-labels';
 import { useDomainHelp } from '@/shared/lib/use-domain-help';
 import { useAppNotification } from '@/shared/providers/notification-provider';
@@ -100,8 +101,7 @@ export function useReferenceDataPage(
 
   const currentWorkspace = user?.currentWorkspace ?? null;
   const membershipRole = currentWorkspace?.membership.role ?? null;
-  const canManageReferenceData =
-    membershipRole === 'OWNER' || membershipRole === 'MANAGER';
+  const { canManage: canManageReferenceData } = readWorkspaceAccess(user);
   const workspaceLabel = currentWorkspace
     ? `${currentWorkspace.tenant.name} (${currentWorkspace.tenant.slug})`
     : '-';

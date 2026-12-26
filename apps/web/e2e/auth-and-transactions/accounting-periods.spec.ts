@@ -1,3 +1,4 @@
+import { e2eNavigationTree } from '../support/navigation-fixtures';
 import { expect, test } from '@playwright/test';
 import type {
   AccountingPeriodItem,
@@ -111,9 +112,7 @@ test('@smoke manages the accounting period lifecycle through open, close, and re
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          items: []
-        })
+        body: JSON.stringify(e2eNavigationTree)
       });
       return;
     }

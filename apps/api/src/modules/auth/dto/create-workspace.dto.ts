@@ -2,6 +2,8 @@ import { ApiProperty } from '@nestjs/swagger';
 import type { CreateWorkspaceRequest } from '@personal-erp/contracts';
 import {
   IsOptional,
+  Equals,
+  IsTimeZone,
   IsString,
   Matches,
   MaxLength,
@@ -13,6 +15,7 @@ export class CreateWorkspaceDto implements CreateWorkspaceRequest {
   @IsString()
   @MinLength(1)
   @MaxLength(120)
+  @Matches(/\S/)
   tenantName!: string;
 
   @ApiProperty({ example: 'second-workspace' })
@@ -26,14 +29,15 @@ export class CreateWorkspaceDto implements CreateWorkspaceRequest {
   @IsString()
   @MinLength(1)
   @MaxLength(120)
+  @Matches(/\S/)
   ledgerName!: string;
 
-  @ApiProperty({ example: 'KRW' })
-  @IsString()
-  @Matches(/^[A-Z]{3}$/)
+  @ApiProperty({ enum: ['KRW'], example: 'KRW' })
+  @Equals('KRW')
   baseCurrency!: string;
 
   @ApiProperty({ example: 'Asia/Seoul' })
+  @IsTimeZone()
   @IsString()
   @MinLength(3)
   @MaxLength(80)
@@ -42,6 +46,6 @@ export class CreateWorkspaceDto implements CreateWorkspaceRequest {
   @ApiProperty({ example: '2026-05', required: false })
   @IsOptional()
   @IsString()
-  @Matches(/^\d{4}-\d{2}$/)
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
   openedFromYearMonth?: string;
 }

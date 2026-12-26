@@ -1,5 +1,7 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Stack } from '@mui/material';
@@ -38,6 +40,7 @@ type RecurringRuleDrawerState =
   | null;
 
 export function RecurringRulesPage() {
+  const { canManage } = useWorkspaceAccess();
   const queryClient = useQueryClient();
   const { notifySuccess } = useAppNotification();
   const [feedback, setFeedback] = React.useState<SubmitFeedback>(null);
@@ -106,10 +109,7 @@ export function RecurringRulesPage() {
       });
 
       if (!webRuntime.demoFallbackEnabled) {
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: recurringRulesQueryKey }),
-          queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
-        ]);
+        await invalidateWorkspaceQueries(queryClient, 'recurring');
       }
     },
     onError: (error) => {
@@ -237,7 +237,7 @@ export function RecurringRulesPage() {
     }
 
     setFeedback(null);
-    void deleteMutation.mutateAsync(deleteTarget);
+    deleteMutation.mutate(deleteTarget);
   }, [deleteMutation, deleteTarget]);
 
   const handleFormCompleted = React.useCallback(
@@ -293,6 +293,7 @@ export function RecurringRulesPage() {
         ]}
         primaryActionLabel="반복 규칙 등록"
         primaryActionOnClick={handleCreateOpen}
+        primaryActionDisabled={!canManage}
         secondaryActionLabel="계획 항목 보기"
         secondaryActionHref="/plan-items"
       />
@@ -318,7 +319,11 @@ export function RecurringRulesPage() {
           />
         }
         rows={filteredData}
-        columns={columns}
+        columns={
+          canManage
+            ? columns
+            : columns.filter((column) => column.field !== 'actions')
+        }
       />
 
       <FormDrawer

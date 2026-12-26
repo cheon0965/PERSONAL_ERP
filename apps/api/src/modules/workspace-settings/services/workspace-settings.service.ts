@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException
 } from '@nestjs/common';
@@ -8,6 +9,7 @@ import type {
   UpdateWorkspaceSettingsRequest,
   WorkspaceSettingsItem
 } from '@personal-erp/contracts';
+import { canWriteWorkspace } from '../../../common/auth/workspace-write.policy';
 import { Prisma } from '@prisma/client';
 import type { RequiredWorkspaceContext } from '../../../common/auth/required-workspace.util';
 import { WorkspaceAuditEventsService } from '../../../common/infrastructure/operational/workspace-audit-events.service';
@@ -60,10 +62,17 @@ export class WorkspaceSettingsService {
     input: UpdateWorkspaceSettingsRequest
   ): Promise<WorkspaceSettingsItem> {
     const current = await this.getCurrent(workspace);
+    if (!current.canManage || input.tenantStatus !== current.tenant.status) {
+      throw new ForbiddenException(
+        '사업장 상태는 전역 관리자만 변경할 수 있습니다.'
+      );
+    }
+    if (input.baseCurrency !== 'KRW' || current.ledger.baseCurrency !== 'KRW') {
+      throw new BadRequestException('기준 통화는 KRW만 지원합니다.');
+    }
     const nextTenantName = normalizeWorkspaceName(input.tenantName);
     const nextTenantSlug = normalizeWorkspaceSlug(input.tenantSlug);
     const nextLedgerName = normalizeLedgerName(input.ledgerName);
-    const nextBaseCurrency = normalizeCurrency(input.baseCurrency);
     const nextTimezone = normalizeTimezone(input.timezone);
 
     try {
@@ -73,8 +82,7 @@ export class WorkspaceSettingsService {
             where: { id: workspace.tenantId },
             data: {
               name: nextTenantName,
-              slug: nextTenantSlug,
-              status: input.tenantStatus
+              slug: nextTenantSlug
             },
             select: {
               id: true,
@@ -87,7 +95,6 @@ export class WorkspaceSettingsService {
             where: { id: workspace.ledgerId },
             data: {
               name: nextLedgerName,
-              baseCurrency: nextBaseCurrency,
               timezone: nextTimezone
             },
             select: {
@@ -121,11 +128,11 @@ export class WorkspaceSettingsService {
           previousTenantSlug: current.tenant.slug,
           nextTenantSlug,
           previousTenantStatus: current.tenant.status,
-          nextTenantStatus: input.tenantStatus,
+          nextTenantStatus: updated.tenant.status,
           previousLedgerName: current.ledger.name,
           nextLedgerName,
           previousBaseCurrency: current.ledger.baseCurrency,
-          nextBaseCurrency,
+          nextBaseCurrency: updated.ledger.baseCurrency,
           previousTimezone: current.ledger.timezone,
           nextTimezone
         }
@@ -184,8 +191,9 @@ function mapWorkspaceSettingsItem(
     },
     membershipRole: workspace.membershipRole,
     canManage:
-      workspace.membershipRole === 'OWNER' ||
-      workspace.membershipRole === 'MANAGER'
+      canWriteWorkspace(tenant, ledger) &&
+      (workspace.membershipRole === 'OWNER' ||
+        workspace.membershipRole === 'MANAGER')
   };
 }
 
@@ -214,10 +222,6 @@ function normalizeLedgerName(value: string): string {
   }
 
   return normalized;
-}
-
-function normalizeCurrency(value: string): string {
-  return value.trim().toUpperCase();
 }
 
 function normalizeTimezone(value: string): string {

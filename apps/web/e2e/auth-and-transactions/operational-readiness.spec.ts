@@ -1,3 +1,4 @@
+import { e2eNavigationTree } from '../support/navigation-fixtures';
 import { expect, test } from '@playwright/test';
 import type { CategoryItem, FundingAccountItem } from '@personal-erp/contracts';
 import {
@@ -99,9 +100,7 @@ test('@smoke surfaces operational checklist guidance across empty states and rea
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          items: []
-        })
+        body: JSON.stringify(e2eNavigationTree)
       });
       return;
     }

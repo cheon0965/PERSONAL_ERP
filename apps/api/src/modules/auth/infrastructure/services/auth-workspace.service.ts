@@ -15,6 +15,7 @@ import type {
   SwitchWorkspaceResponse
 } from '@personal-erp/contracts';
 import { Prisma } from '@prisma/client';
+import { canWriteWorkspace } from '../../../../common/auth/workspace-write.policy';
 import { AuthenticatedWorkspaceResolver } from '../../../../common/auth/authenticated-workspace-resolver';
 import { SecurityEventLogger } from '../../../../common/infrastructure/operational/security-event.logger';
 import { PrismaService } from '../../../../common/prisma/prisma.service';
@@ -206,6 +207,9 @@ export class AuthWorkspaceService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      // 삭제 대상은 현재 선택과 다를 수 있다. 같은 사용자의 두 사업장 삭제도 직렬화한다.
+      await tx.$queryRaw`SELECT id FROM User WHERE id = ${user.id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM Tenant WHERE id = ${tenantId} FOR UPDATE`;
       const membership = await tx.tenantMembership.findUnique({
         where: {
           tenantId_userId: {
@@ -223,13 +227,31 @@ export class AuthWorkspaceService {
         throw new ForbiddenException('사업장 소유자만 삭제할 수 있습니다.');
       }
 
+      const tenant = await tx.tenant.findUnique({
+        where: { id: tenantId },
+        select: { status: true, defaultLedgerId: true }
+      });
+      const ledger = tenant
+        ? await tx.ledger.findFirst({
+            where: { tenantId, id: tenant.defaultLedgerId ?? undefined },
+            select: { status: true, baseCurrency: true }
+          })
+        : null;
+      if (!tenant || !canWriteWorkspace(tenant, ledger)) {
+        throw new ForbiddenException('읽기 전용 사업장은 삭제할 수 없습니다.');
+      }
       const activeWorkspaceCount = await tx.tenantMembership.count({
         where: {
           userId: user.id,
-          status: 'ACTIVE'
+          status: 'ACTIVE',
+          id: { not: membership.id },
+          tenant: {
+            status: { in: ['ACTIVE', 'TRIAL'] },
+            ledgers: { some: { status: 'ACTIVE', baseCurrency: 'KRW' } }
+          }
         }
       });
-      if (activeWorkspaceCount <= 1) {
+      if (!activeWorkspaceCount) {
         throw new BadRequestException(
           '마지막으로 남은 활성 사업장은 삭제할 수 없습니다.'
         );

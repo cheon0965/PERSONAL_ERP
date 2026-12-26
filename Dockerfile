@@ -41,7 +41,8 @@ RUN npm run build --workspace @personal-erp/web
 RUN rm -rf apps/web/.next/cache
 
 FROM build AS prod-node-modules
-RUN npm prune --omit=dev --ignore-scripts
+RUN npm prune --omit=dev --ignore-scripts \
+  && mkdir -p apps/api/node_modules apps/web/node_modules
 
 FROM node:22-bookworm-slim AS runtime-base
 WORKDIR /app
@@ -59,6 +60,7 @@ ENV PORT=4100
 
 COPY --from=prod-node-modules --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/package.json ./package.json
+COPY --from=prod-node-modules --chown=node:node /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=build --chown=node:node /app/apps/api/package.json ./apps/api/package.json
 COPY --from=build --chown=node:node /app/apps/api/dist ./apps/api/dist
 COPY --from=build --chown=node:node /app/apps/api/prisma ./apps/api/prisma
@@ -86,6 +88,7 @@ ENV HOSTNAME=0.0.0.0
 
 COPY --from=prod-node-modules --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/package.json ./package.json
+COPY --from=prod-node-modules --chown=node:node /app/apps/web/node_modules ./apps/web/node_modules
 COPY --from=build --chown=node:node /app/apps/web/package.json ./apps/web/package.json
 COPY --from=build --chown=node:node /app/apps/web/next.config.mjs ./apps/web/next.config.mjs
 COPY --from=build --chown=node:node /app/apps/web/.next ./apps/web/.next

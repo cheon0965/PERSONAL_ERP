@@ -102,8 +102,19 @@ export type CreateCollectedTransactionRequest = {
   memo?: string;
 };
 
-export type UpdateCollectedTransactionRequest =
-  CreateCollectedTransactionRequest;
+/** PATCH에서 생략한 값은 보존하고 명시적 null은 삭제합니다. */
+export type UpdateCollectedTransactionRequest = Omit<
+  CreateCollectedTransactionRequest,
+  | 'categoryId'
+  | 'memo'
+  | 'counterpartyFundingAccountId'
+  | 'fundingAccountDirection'
+> & {
+  counterpartyFundingAccountId?: string | null;
+  fundingAccountDirection?: FundingAccountDirection | null;
+  categoryId?: string | null;
+  memo?: string | null;
+};
 
 export type JournalEntryStatus = 'POSTED' | 'REVERSED' | 'SUPERSEDED';
 
@@ -126,6 +137,7 @@ export type JournalLineItem = {
 };
 
 export type JournalEntryItem = {
+  hasPostedRepayment?: boolean;
   id: string;
   entryNumber: string;
   entryDate: string;

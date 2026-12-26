@@ -189,6 +189,20 @@ export class PrismaOpenAccountingPeriodLifecycle {
 
     const { createdPeriod, createdStatusHistory, openingBalanceSnapshot } =
       await this.prisma.$transaction(async (tx) => {
+        // 서로 다른 월로 동시에 첫 개시를 요청해도 원장당 한 건만 허용한다.
+        // 기간 행이 아직 없으므로 상위 원장 행을 먼저 잠근 뒤 다시 조회한다.
+        await tx.$queryRaw`SELECT id FROM Ledger
+          WHERE id = ${workspace.ledgerId} AND tenantId = ${workspace.tenantId}
+          FOR UPDATE`;
+        const priorPeriod = await tx.accountingPeriod.findFirst({
+          where: { tenantId: workspace.tenantId, ledgerId: workspace.ledgerId },
+          select: { id: true }
+        });
+        if (priorPeriod) {
+          throw conflictError(
+            '첫 운영 기간이 이미 개시되었습니다. 운영 기간 목록을 새로고침해 주세요.'
+          );
+        }
         // 기간, 상태 이력, 선택적 기초 잔액 스냅샷은 하나의 운영 시작 단위이므로
         // 트랜잭션 안에서 함께 생성해 중간 상태가 남지 않게 한다.
         const createdPeriod = await tx.accountingPeriod.create({
@@ -297,6 +311,8 @@ function buildValidatedOpeningBalanceLines(input: {
     id: string;
     name: string;
     status: 'ACTIVE' | 'INACTIVE' | 'CLOSED';
+    type: 'BANK' | 'CASH' | 'CARD';
+    linkedAccountSubjectId: string | null;
   }>;
 }) {
   // 첫 월 기초 잔액은 이후 모든 스냅샷의 시작점이므로 계정과목/자금수단/금액을 저장 전에 엄격히 검증한다.
@@ -326,13 +342,23 @@ function buildValidatedOpeningBalanceLines(input: {
       );
     }
 
-    if (
-      line.fundingAccountId &&
-      !fundingAccountById.has(line.fundingAccountId)
-    ) {
-      throw validationError(
-        `오프닝 잔액 라인 ${index + 1}의 자금수단을 찾을 수 없습니다.`
-      );
+    if (line.fundingAccountId) {
+      const account = fundingAccountById.get(line.fundingAccountId);
+      if (!account) {
+        throw validationError(
+          `오프닝 잔액 라인 ${index + 1}의 자금수단을 찾을 수 없습니다.`
+        );
+      }
+      const expectedKind = account.type === 'CARD' ? 'LIABILITY' : 'ASSET';
+      if (
+        accountSubject.subjectKind !== expectedKind ||
+        (account.linkedAccountSubjectId &&
+          account.linkedAccountSubjectId !== accountSubject.id)
+      ) {
+        throw validationError(
+          `오프닝 잔액 라인 ${index + 1}의 계정과목이 자금수단과 일치하지 않습니다.`
+        );
+      }
     }
 
     const lineKey = `${accountSubject.id}:${line.fundingAccountId ?? 'none'}`;

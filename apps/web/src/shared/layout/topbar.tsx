@@ -29,7 +29,7 @@ import {
   Typography
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import {
   authWorkspacesQueryKey,
@@ -49,7 +49,6 @@ type TopbarProps = {
 
 export function Topbar({ onOpenNavigation }: TopbarProps) {
   const router = useRouter();
-  const queryClient = useQueryClient();
   const { logout, switchWorkspace, user } = useAuthSession();
   const { activeContext, setDrawerOpen } = useDomainHelpStore();
   const currentWorkspace = user?.currentWorkspace ?? null;
@@ -90,7 +89,6 @@ export function Topbar({ onOpenNavigation }: TopbarProps) {
     mutationFn: (input: { tenantId: string; ledgerId?: string }) =>
       switchWorkspace(input.tenantId, input.ledgerId),
     onSuccess: () => {
-      queryClient.clear();
       handleContextClose();
       router.refresh();
     }

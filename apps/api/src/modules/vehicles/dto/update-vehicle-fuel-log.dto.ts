@@ -15,7 +15,7 @@ import { VehicleLogAccountingLinkDto } from './vehicle-log-accounting-link.dto';
 
 export class UpdateVehicleFuelLogDto implements UpdateVehicleFuelLogRequest {
   @ApiProperty()
-  @IsDateString()
+  @IsDateString({ strict: true })
   filledOn!: string;
 
   @ApiProperty()

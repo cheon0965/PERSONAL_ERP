@@ -1,3 +1,5 @@
+import { validationError } from '../../../../common/application/errors/app-error';
+import type { FinancialStatementGenerationContext } from '../ports/financial-statement-generation.port';
 import type { FinancialStatementPayload } from '@personal-erp/contracts';
 import {
   addMoneyWon,
@@ -52,18 +54,7 @@ export function buildStatementPayloads(input: {
       name: string;
     } | null;
   }>;
-  journalLines: Array<{
-    debitAmount: number;
-    creditAmount: number;
-    accountSubject: {
-      code: string;
-      name: string;
-      subjectKind: AccountSubjectKind;
-    };
-    fundingAccount: {
-      name: string;
-    } | null;
-  }>;
+  journalLines: FinancialStatementGenerationContext['journalLines'];
   openingNetWorth: number;
 }): Map<FinancialStatementKind, FinancialStatementPayload> {
   const closingSnapshot = input.closingSnapshot;
@@ -87,34 +78,69 @@ export function buildStatementPayloads(input: {
   const incomeStatementItems = aggregateProfitAndLossLines(incomeLines);
   const expenseStatementItems = aggregateProfitAndLossLines(expenseLines);
 
-  const cashFlowByFundingAccount = new Map<string, number>();
+  // 전표별 현금성 자산 순증감을 먼저 집계한다. 현금성 자산 사이의 이체는
+  // 계좌별 변동에만 남기고, 서로 다른 전표의 입금과 출금은 상계하지 않는다.
+  const cashFlowByFundingAccount = new Map<
+    string,
+    { label: string; amountWon: number }
+  >();
+  const cashFlowByEntry = new Map<string, number>();
   for (const line of journalLines) {
-    if (line.accountSubject.subjectKind !== 'ASSET' || !line.fundingAccount) {
+    const account = line.fundingAccount;
+    if (
+      line.accountSubject.subjectKind !== 'ASSET' ||
+      !account ||
+      account.type === 'CARD' ||
+      line.journalEntry.sourceKind === 'OPENING_BALANCE' ||
+      line.journalEntry.sourceKind === 'CARRY_FORWARD'
+    ) {
       continue;
     }
 
-    const current = cashFlowByFundingAccount.get(line.fundingAccount.name) ?? 0;
-    cashFlowByFundingAccount.set(
-      line.fundingAccount.name,
-      addMoneyWon(
-        current,
-        subtractMoneyWon(line.debitAmount, line.creditAmount)
-      )
+    const delta = subtractMoneyWon(line.debitAmount, line.creditAmount);
+    const previous = cashFlowByFundingAccount.get(account.id);
+    cashFlowByFundingAccount.set(account.id, {
+      label: account.name,
+      amountWon: addMoneyWon(previous?.amountWon ?? 0, delta)
+    });
+    cashFlowByEntry.set(
+      line.journalEntryId,
+      addMoneyWon(cashFlowByEntry.get(line.journalEntryId) ?? 0, delta)
     );
   }
 
-  const operatingCashIn = [...cashFlowByFundingAccount.values()]
-    .filter((amount) => amount > 0)
-    .reduce((sum, amount) => addMoneyWon(sum, amount), 0);
-  const operatingCashOut = [...cashFlowByFundingAccount.values()]
-    .filter((amount) => amount < 0)
-    .reduce((sum, amount) => addMoneyWon(sum, Math.abs(amount)), 0);
+  let operatingCashIn = 0;
+  let operatingCashOut = 0;
+  for (const amount of cashFlowByEntry.values()) {
+    if (amount > 0) operatingCashIn = addMoneyWon(operatingCashIn, amount);
+    if (amount < 0)
+      operatingCashOut = subtractMoneyWon(operatingCashOut, amount);
+  }
   const netCashFlow = subtractMoneyWon(operatingCashIn, operatingCashOut);
 
   const closingNetWorth = subtractMoneyWon(
     closingSnapshot.totalAssetAmount,
     closingSnapshot.totalLiabilityAmount
   );
+  const otherNetWorthChange = sumMoneyWon(
+    journalLines
+      .filter((line) => line.accountSubject.subjectKind === 'EQUITY')
+      .map((line) => subtractMoneyWon(line.creditAmount, line.debitAmount))
+  );
+  if (
+    addMoneyWon(
+      addMoneyWon(input.openingNetWorth, closingSnapshot.periodPnLAmount),
+      otherNetWorthChange
+    ) !== closingNetWorth
+  ) {
+    throw validationError(
+      '기초 순자산에 당기 손익과 자본 전표를 반영한 금액이 기말 순자산과 일치하지 않습니다.'
+    );
+  }
+  const otherNetWorthItems =
+    otherNetWorthChange === 0
+      ? []
+      : [{ label: '기초전표 등 자본 변동', amountWon: otherNetWorthChange }];
   const monthlyIncomeAmount = sumMoneyWon(
     incomeLines.map((line) => line.balanceAmount)
   );
@@ -226,16 +252,11 @@ export function buildStatementPayloads(input: {
         sections: [
           {
             title: '자금수단별 순현금흐름',
-            items: [...cashFlowByFundingAccount.entries()].map(
-              ([label, amountWon]) => ({
-                label,
-                amountWon
-              })
-            )
+            items: [...cashFlowByFundingAccount.values()]
           }
         ],
         notes: [
-          '1차 구현에서는 자금수단(FundingAccount)과 연결된 현금성 자산 라인 기준으로 요약합니다.'
+          '현금과 은행 계좌의 전표별 순증감을 유입·유출로 합산합니다. 기초전표와 이월은 제외하고 내부 이체는 계좌별 변동에만 반영합니다.'
         ]
       }
     ],
@@ -248,6 +269,7 @@ export function buildStatementPayloads(input: {
             label: '당기 손익',
             amountWon: closingSnapshot.periodPnLAmount
           },
+          ...otherNetWorthItems,
           { label: '기말 순자산', amountWon: closingNetWorth }
         ],
         sections: [
@@ -259,6 +281,7 @@ export function buildStatementPayloads(input: {
                 label: '당기 손익',
                 amountWon: closingSnapshot.periodPnLAmount
               },
+              ...otherNetWorthItems,
               {
                 label: '기말 순자산',
                 amountWon: closingNetWorth

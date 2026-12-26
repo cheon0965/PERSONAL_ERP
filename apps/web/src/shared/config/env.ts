@@ -31,6 +31,7 @@ function readRequiredUrl(
 
   try {
     const url = new URL(normalizedValue);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error();
     return url.toString().replace(/\/$/, '');
   } catch {
     throw new Error(`[web env] ${key} must be a valid URL.`);

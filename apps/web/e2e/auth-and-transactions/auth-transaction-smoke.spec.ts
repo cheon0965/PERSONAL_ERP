@@ -1,3 +1,4 @@
+import { e2eNavigationTree } from '../support/navigation-fixtures';
 import { expect, test } from '@playwright/test';
 import type {
   AccountingPeriodItem,
@@ -295,9 +296,7 @@ test('@smoke protects the transactions route, restores the session, and saves a 
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          items: []
-        })
+        body: JSON.stringify(e2eNavigationTree)
       });
       return;
     }

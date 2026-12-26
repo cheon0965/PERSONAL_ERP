@@ -99,8 +99,7 @@ export class GeneratePlanItemsUseCase {
       )
     ]);
 
-    // 기본 거래유형은 flowKind별 첫 번째 활성 항목을 사용한다.
-    // 반복 규칙이 명시 거래유형을 갖지 않은 경우 카테고리 성격으로 수입/지출 기본값을 찾는다.
+    // 카드 정책은 일반 지출·이체와 흐름이 같아도 자금수단 조건이 다르므로 별도로 선택한다.
     const defaultTypeIdByFlow = new Map<
       LedgerTransactionFlowKindValue,
       string
@@ -112,8 +111,15 @@ export class GeneratePlanItemsUseCase {
     const postingPolicyByTransactionTypeId = new Map(
       transactionTypes.map((item) => [item.id, item.postingPolicyKey] as const)
     );
+    const cardSpendTypeId = transactionTypes.find(
+      (type) => type.postingPolicyKey === 'CARD_SPEND'
+    )?.id;
     for (const transactionType of transactionTypes) {
-      if (!defaultTypeIdByFlow.has(transactionType.flowKind)) {
+      if (
+        transactionType.postingPolicyKey !== 'CARD_SPEND' &&
+        transactionType.postingPolicyKey !== 'CARD_PAYMENT' &&
+        !defaultTypeIdByFlow.has(transactionType.flowKind)
+      ) {
         defaultTypeIdByFlow.set(transactionType.flowKind, transactionType.id);
       }
       flowKindByTransactionTypeId.set(
@@ -162,11 +168,17 @@ export class GeneratePlanItemsUseCase {
         continue;
       }
 
-      const ledgerTransactionTypeId = resolveLedgerTransactionTypeId(
-        rule.ledgerTransactionType,
-        rule.category?.kind ?? null,
-        defaultTypeIdByFlow
-      );
+      // 보험에서 자동 생성한 규칙은 명시적 거래유형이 없어 자금수단으로 지출 유형을 결정한다.
+      const ledgerTransactionTypeId =
+        !rule.ledgerTransactionType?.isActive &&
+        rule.category?.kind === 'EXPENSE' &&
+        rule.account.type === 'CARD'
+          ? cardSpendTypeId
+          : resolveLedgerTransactionTypeId(
+              rule.ledgerTransactionType,
+              rule.category?.kind ?? null,
+              defaultTypeIdByFlow
+            );
 
       if (!ledgerTransactionTypeId) {
         excludedRuleCount += 1;

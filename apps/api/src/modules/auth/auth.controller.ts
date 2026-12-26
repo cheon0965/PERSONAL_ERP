@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
+import { WorkspaceWriteScope } from '../../common/auth/workspace-write.policy';
 import { AuthenticatedUser } from '../../common/auth/authenticated-user.interface';
 import { CurrentSessionId } from '../../common/auth/current-session-id.decorator';
 import { getRefreshTokenMaxAgeMs } from '../../common/auth/jwt-config';
@@ -101,6 +102,7 @@ function getLegacyRefreshCookieClearOptions() {
 }
 
 @ApiTags('auth')
+@WorkspaceWriteScope('account')
 @Controller('auth')
 export class AuthController {
   constructor(

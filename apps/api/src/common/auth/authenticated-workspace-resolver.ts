@@ -198,8 +198,8 @@ export class AuthenticatedWorkspaceResolver {
     status: LedgerStatus;
   } | null> {
     if (defaultLedgerId) {
-      const defaultLedger = await this.prisma.ledger.findUnique({
-        where: { id: defaultLedgerId },
+      const defaultLedger = await this.prisma.ledger.findFirst({
+        where: { id: defaultLedgerId, tenantId },
         select: {
           id: true,
           name: true,

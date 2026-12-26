@@ -1,3 +1,4 @@
+import { parseDatabaseOptions } from './database-options';
 import {
   AccountType,
   CategoryKind,
@@ -60,30 +61,36 @@ async function inspectLedger(
   prisma: PrismaClient,
   ledgerId: string
 ): Promise<LedgerBackfillSummary> {
-  const [subjects, accounts, categories, transactions, recurringRules, planItems] =
-    await Promise.all([
-      prisma.accountSubject.findMany({ where: { ledgerId } }),
-      prisma.account.findMany({
-        where: { ledgerId },
-        include: { linkedAccountSubject: true }
-      }),
-      prisma.category.findMany({
-        where: { ledgerId },
-        include: { defaultAccountSubject: true }
-      }),
-      prisma.collectedTransaction.findMany({
-        where: { ledgerId },
-        include: { ledgerTransactionType: true, fundingAccount: true }
-      }),
-      prisma.recurringRule.findMany({
-        where: { ledgerId },
-        include: { ledgerTransactionType: true }
-      }),
-      prisma.planItem.findMany({
-        where: { ledgerId },
-        include: { ledgerTransactionType: true }
-      })
-    ]);
+  const [
+    subjects,
+    accounts,
+    categories,
+    transactions,
+    recurringRules,
+    planItems
+  ] = await Promise.all([
+    prisma.accountSubject.findMany({ where: { ledgerId } }),
+    prisma.account.findMany({
+      where: { ledgerId },
+      include: { linkedAccountSubject: true }
+    }),
+    prisma.category.findMany({
+      where: { ledgerId },
+      include: { defaultAccountSubject: true }
+    }),
+    prisma.collectedTransaction.findMany({
+      where: { ledgerId },
+      include: { ledgerTransactionType: true, fundingAccount: true }
+    }),
+    prisma.recurringRule.findMany({
+      where: { ledgerId },
+      include: { ledgerTransactionType: true }
+    }),
+    prisma.planItem.findMany({
+      where: { ledgerId },
+      include: { ledgerTransactionType: true }
+    })
+  ]);
 
   const blockers: BackfillBlocker[] = [];
   const byCode = new Map(subjects.map((subject) => [subject.code, subject]));
@@ -206,7 +213,9 @@ async function inspectLedger(
       recurringDirectionsSet: recurringRules.filter((rule) => {
         const policy = rule.ledgerTransactionType?.postingPolicyKey;
         return Boolean(
-          policy && EXPECTED_SIMPLE_DIRECTIONS[policy] && !rule.fundingAccountDirection
+          policy &&
+          EXPECTED_SIMPLE_DIRECTIONS[policy] &&
+          !rule.fundingAccountDirection
         );
       }).length,
       planDirectionsSet: planItems.filter(
@@ -259,7 +268,9 @@ async function applyLedgerBackfill(
       subjects.map((subject) => [subject.code, subject.id])
     );
 
-    const accounts = await tx.account.findMany({ where: { ledgerId: ledger.id } });
+    const accounts = await tx.account.findMany({
+      where: { ledgerId: ledger.id }
+    });
     for (const account of accounts) {
       if (account.linkedAccountSubjectId) continue;
       const code =
@@ -268,11 +279,15 @@ async function applyLedgerBackfill(
           : STANDARD_ACCOUNT_SUBJECT_CODES.CASH_AND_DEPOSITS;
       await tx.account.update({
         where: { id: account.id },
-        data: { linkedAccountSubjectId: requireSubjectId(subjectIdByCode, code) }
+        data: {
+          linkedAccountSubjectId: requireSubjectId(subjectIdByCode, code)
+        }
       });
     }
 
-    const categories = await tx.category.findMany({ where: { ledgerId: ledger.id } });
+    const categories = await tx.category.findMany({
+      where: { ledgerId: ledger.id }
+    });
     for (const category of categories) {
       if (category.kind === CategoryKind.TRANSFER) {
         if (category.defaultAccountSubjectId) {
@@ -375,9 +390,7 @@ async function applyLedgerBackfill(
     });
     for (const item of planItems) {
       const direction =
-        EXPECTED_SIMPLE_DIRECTIONS[
-          item.ledgerTransactionType.postingPolicyKey
-        ];
+        EXPECTED_SIMPLE_DIRECTIONS[item.ledgerTransactionType.postingPolicyKey];
       if (direction && !item.fundingAccountDirection) {
         await tx.planItem.update({
           where: { id: item.id },
@@ -406,25 +419,22 @@ async function applyLedgerBackfill(
 
 function requireSubjectId<TKey>(map: Map<TKey, string>, key: TKey) {
   const id = map.get(key);
-  if (!id) throw new Error(`필수 기준 데이터 ${String(key)}를 찾을 수 없습니다.`);
+  if (!id)
+    throw new Error(`필수 기준 데이터 ${String(key)}를 찾을 수 없습니다.`);
   return id;
 }
 
-function readFlagValue(name: string) {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
 async function main() {
+  const { apply, ledgerId, reportPath } = parseDatabaseOptions('backfill');
   const prisma = new PrismaClient();
   try {
-    const apply = process.argv.includes('--apply');
-    const ledgerId = readFlagValue('--ledger-id');
     const ledgers = await prisma.ledger.findMany({
       where: ledgerId ? { id: ledgerId } : undefined,
       select: { id: true },
       orderBy: { id: 'asc' }
     });
+    if (ledgerId && ledgers.length === 0)
+      throw new Error('지정한 장부를 찾을 수 없습니다.');
     const summaries: LedgerBackfillSummary[] = [];
     for (const ledger of ledgers) {
       const inspected = await inspectLedger(prisma, ledger.id);
@@ -444,7 +454,6 @@ async function main() {
       summaries
     };
     const output = `${JSON.stringify(report, null, 2)}\n`;
-    const reportPath = readFlagValue('--report');
     if (reportPath) await writeFile(reportPath, output, 'utf8');
     process.stdout.write(output);
     if (report.blockerCount > 0) process.exitCode = 2;

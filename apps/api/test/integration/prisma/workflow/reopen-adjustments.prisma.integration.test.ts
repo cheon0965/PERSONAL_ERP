@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type {
+  CloseAccountingPeriodResponse,
+  DashboardSummary,
+  FinancialStatementsView,
+  ForecastResponse
+} from '@personal-erp/contracts';
 import { TransactionType } from '@prisma/client';
+import { auditAccountingIntegrity } from '../../../../prisma/accounting-integrity';
 import {
   cleanupIntegrationWorkspaceFixture,
   createIntegrationWorkspaceFixture,
@@ -295,6 +302,32 @@ test('Real API/DB integration covers close -> financial statements -> reopen -> 
       reverseSourceEntry.entryNumber
     );
 
+    const invalidCorrection = await context.request(
+      '/journal-entries/' + correctSourceEntry.id + '/correct',
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: {
+          entryDate: '2026-05-21',
+          reason: 'Wrong funding account on a balanced expense.',
+          lines: [
+            {
+              accountSubjectId: expenseAccountSubject.id,
+              fundingAccountId: fixture.fundingAccountId,
+              debitAmount: 126_000,
+              creditAmount: 0
+            },
+            {
+              accountSubjectId: fixture.assetAccountSubjectId,
+              fundingAccountId: fixture.fundingAccountId,
+              debitAmount: 0,
+              creditAmount: 126_000
+            }
+          ]
+        }
+      }
+    );
+    assert.equal(invalidCorrection.status, 400);
     const correctResponse = await context.request(
       `/journal-entries/${correctSourceEntry.id}/correct`,
       {
@@ -450,6 +483,67 @@ test('Real API/DB integration covers close -> financial statements -> reopen -> 
 
     assert.equal(persistedPeriod?.status, 'OPEN');
     assert.equal(persistedPeriod?.nextJournalEntrySequence, 5);
+
+    // The 84,000 expense and its reversal cancel. Only the replacement for
+    // the 95,000 expense contributes to this month's totals.
+    const dashboard = await context.request(
+      `/dashboard/summary?periodId=${openedPeriod.id}`,
+      { headers: authHeaders }
+    );
+    assert.equal(dashboard.status, 200);
+    assert.equal(
+      (dashboard.body as DashboardSummary).confirmedExpenseWon,
+      126_000
+    );
+    const forecast = await context.request(
+      `/forecast/monthly?periodId=${openedPeriod.id}`,
+      { headers: authHeaders }
+    );
+    assert.equal(forecast.status, 200);
+    assert.equal(
+      (forecast.body as ForecastResponse).confirmedExpenseWon,
+      126_000
+    );
+
+    const reclose = await context.request(
+      `/accounting-periods/${openedPeriod.id}/close`,
+      { method: 'POST', headers: authHeaders, body: {} }
+    );
+    assert.equal(reclose.status, 201);
+    const { closingSnapshot } = reclose.body as CloseAccountingPeriodResponse;
+    assert.equal(closingSnapshot.totalAssetAmount, 1_874_000);
+    assert.equal(closingSnapshot.totalEquityAmount, 1_874_000);
+    assert.equal(closingSnapshot.periodPnLAmount, -126_000);
+
+    const regenerated = await context.request(
+      '/financial-statements/generate',
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: { periodId: openedPeriod.id }
+      }
+    );
+    assert.equal(regenerated.status, 201);
+    const { snapshots } = regenerated.body as FinancialStatementsView;
+    assert.equal(
+      snapshots
+        .find((item) => item.statementKind === 'CASH_FLOW_SUMMARY')
+        ?.payload.summary.find((metric) => metric.label === '순현금흐름')
+        ?.amountWon,
+      -126_000
+    );
+    assert.equal(
+      snapshots
+        .find((item) => item.statementKind === 'MONTHLY_PROFIT_AND_LOSS')
+        ?.payload.summary.find((metric) => metric.label === '당기 손익')
+        ?.amountWon,
+      -126_000
+    );
+    const audit = await auditAccountingIntegrity(
+      context.prisma,
+      fixture.ledgerId
+    );
+    assert.deepEqual(audit.findings, []);
   } finally {
     if (context && fixture) {
       await cleanupIntegrationWorkspaceFixture(context.prisma, fixture);

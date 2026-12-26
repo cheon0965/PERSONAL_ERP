@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import type { ReportingBasisStatus } from '@personal-erp/contracts';
 import { sumMoneyWon } from '@personal-erp/money';
+import { buildPlannedDates } from '../../plan-items/public';
 import { AccountingPeriodStatus, Prisma } from '@prisma/client';
+import { EFFECTIVE_JOURNAL_ENTRY_STATUSES } from '../../../common/accounting/journal-entry-status';
 import {
   fromPrismaMoneyWon,
   type PrismaMoneyLike
@@ -9,10 +11,15 @@ import {
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { readWorkspaceCurrentFundingBalanceWon } from '../../funding-accounts/readers/funding-account-live-balance.reader';
 import {
-  findLatestLockedPeriod,
+  selectTrendPeriods,
+  findPreviousLockedPeriod,
   selectOperationalPeriod
 } from '../../reporting/model/reporting-period-selection';
-import { summarizeJournalLines } from '../../reporting/model/reporting-metrics';
+import {
+  planMatchInclude,
+  type PlanMatch,
+  summarizeJournalLines
+} from '../../reporting/model/reporting-metrics';
 
 const forecastPeriodInclude =
   Prisma.validator<Prisma.AccountingPeriodInclude>()({
@@ -50,7 +57,7 @@ type ForecastJournalLineRecord = {
   };
 };
 
-type ForecastPlanItemRecord = {
+type ForecastPlanItemRecord = PlanMatch & {
   plannedAmount: number;
   status: 'DRAFT' | 'MATCHED' | 'CONFIRMED' | 'SKIPPED' | 'EXPIRED';
   ledgerTransactionTypeId: string;
@@ -147,39 +154,34 @@ export class ForecastReadRepository {
     periodId?: string;
     monthLabel?: string;
   }): Promise<MonthlyForecastReadModel | null> {
-    const [user, periods, currentFundingBalanceWon, ledgerTransactionTypes] =
-      await Promise.all([
-        this.prisma.user.findUniqueOrThrow({
-          where: { id: input.userId },
-          select: {
-            settings: {
-              select: {
-                minimumReserveWon: true,
-                monthlySinkingFundWon: true
-              }
+    const [user, periods, ledgerTransactionTypes] = await Promise.all([
+      this.prisma.user.findUniqueOrThrow({
+        where: { id: input.userId },
+        select: {
+          settings: {
+            select: {
+              minimumReserveWon: true,
+              monthlySinkingFundWon: true
             }
           }
-        }),
-        this.prisma.accountingPeriod.findMany({
-          where: {
-            tenantId: input.tenantId,
-            ledgerId: input.ledgerId
-          },
-          include: forecastPeriodInclude,
-          orderBy: [{ year: 'desc' }, { month: 'desc' }]
-        }),
-        readWorkspaceCurrentFundingBalanceWon(this.prisma, {
+        }
+      }),
+      this.prisma.accountingPeriod.findMany({
+        where: {
           tenantId: input.tenantId,
           ledgerId: input.ledgerId
-        }),
-        this.prisma.ledgerTransactionType.findMany({
-          where: {
-            tenantId: input.tenantId,
-            ledgerId: input.ledgerId,
-            isActive: true
-          }
-        })
-      ]);
+        },
+        include: forecastPeriodInclude,
+        orderBy: [{ year: 'desc' }, { month: 'desc' }]
+      }),
+      this.prisma.ledgerTransactionType.findMany({
+        where: {
+          tenantId: input.tenantId,
+          ledgerId: input.ledgerId,
+          isActive: true
+        }
+      })
+    ]);
 
     const targetPeriod = selectOperationalPeriod(
       periods,
@@ -190,12 +192,16 @@ export class ForecastReadRepository {
       return null;
     }
 
-    const comparisonPeriod =
+    const comparisonPeriod = findPreviousLockedPeriod(periods, targetPeriod.id);
+    const trendPeriods = selectTrendPeriods(periods, targetPeriod);
+    const currentFundingBalanceWon =
       targetPeriod.status === AccountingPeriodStatus.LOCKED
-        ? targetPeriod
-        : findLatestLockedPeriod(periods);
-
-    const trendPeriods = periods.slice(0, 4);
+        ? 0
+        : await readWorkspaceCurrentFundingBalanceWon(
+            this.prisma,
+            { tenantId: input.tenantId, ledgerId: input.ledgerId },
+            targetPeriod.endDate
+          );
     const periodsToLoad = dedupePeriods([
       targetPeriod,
       ...(comparisonPeriod ? [comparisonPeriod] : []),
@@ -211,7 +217,7 @@ export class ForecastReadRepository {
                 tenantId: input.tenantId,
                 ledgerId: input.ledgerId,
                 periodId: period.id,
-                status: 'POSTED'
+                status: { in: [...EFFECTIVE_JOURNAL_ENTRY_STATUSES] }
               }
             },
             include: {
@@ -223,13 +229,16 @@ export class ForecastReadRepository {
             }
           }),
           this.prisma.planItem.findMany({
+            include: planMatchInclude,
             where: {
               tenantId: input.tenantId,
               ledgerId: input.ledgerId,
               periodId: period.id
             }
           }),
-          loadClosingSnapshotMetrics(this.prisma, period.id)
+          period.status === AccountingPeriodStatus.LOCKED
+            ? loadClosingSnapshotMetrics(this.prisma, period.id)
+            : null
         ]);
 
         return [
@@ -253,7 +262,12 @@ export class ForecastReadRepository {
       targetPeriod.month === 12 ? targetPeriod.year + 1 : targetPeriod.year;
     const nextMonth = targetPeriod.month === 12 ? 1 : targetPeriod.month + 1;
 
-    const prevPeriodRecord = periods.find((period) =>
+    const nextStart = new Date(Date.UTC(nextYear, nextMonth - 1, 1));
+    const nextEnd = new Date(Date.UTC(nextYear, nextMonth, 1));
+    const nextPeriodRecord = periods.find(
+      (period) => period.year === nextYear && period.month === nextMonth
+    );
+    const prevPeriodRecord = trendPeriods.find((period) =>
       targetPeriod.month === 1
         ? period.year === targetPeriod.year - 1 && period.month === 12
         : period.year === targetPeriod.year &&
@@ -266,7 +280,6 @@ export class ForecastReadRepository {
       recurringRules,
       insurancePolicies,
       debtRepayments,
-      nextPeriodRecord,
       nextPeriodPlanItemsRaw
     ] = await Promise.all([
       this.prisma.journalLine.findMany({
@@ -275,7 +288,7 @@ export class ForecastReadRepository {
             tenantId: input.tenantId,
             ledgerId: input.ledgerId,
             periodId: targetPeriod.id,
-            status: 'POSTED'
+            status: { in: [...EFFECTIVE_JOURNAL_ENTRY_STATUSES] }
           }
         },
         include: {
@@ -284,6 +297,13 @@ export class ForecastReadRepository {
             select: {
               sourceCollectedTransaction: {
                 select: { category: { select: { name: true } } }
+              },
+              reversesJournalEntry: {
+                select: {
+                  sourceCollectedTransaction: {
+                    select: { category: { select: { name: true } } }
+                  }
+                }
               }
             }
           }
@@ -295,36 +315,27 @@ export class ForecastReadRepository {
           ledgerId: input.ledgerId,
           periodId: targetPeriod.id
         },
-        include: { category: { select: { name: true } } }
+        include: { ...planMatchInclude, category: { select: { name: true } } }
       }),
       this.prisma.recurringRule.findMany({
         where: {
           tenantId: input.tenantId,
           ledgerId: input.ledgerId,
           isActive: true,
-          startDate: {
-            lte: new Date(
-              `${nextYear}-${String(nextMonth).padStart(2, '0')}-28T23:59:59.999Z`
-            )
-          },
-          OR: [
-            { endDate: null },
-            {
-              endDate: {
-                gte: new Date(
-                  `${nextYear}-${String(nextMonth).padStart(2, '0')}-01T00:00:00.000Z`
-                )
-              }
-            }
-          ]
+          startDate: { lt: nextEnd },
+          OR: [{ endDate: null }, { endDate: { gte: nextStart } }]
         },
-        include: { ledgerTransactionType: { select: { flowKind: true } } }
+        include: {
+          ledgerTransactionType: { select: { flowKind: true } },
+          category: { select: { kind: true } }
+        }
       }),
       this.prisma.insurancePolicy.findMany({
         where: {
           tenantId: input.tenantId,
           ledgerId: input.ledgerId,
           isActive: true,
+          linkedRecurringRuleId: null,
           monthlyPremiumWon: { gt: 0 }
         }
       }),
@@ -332,36 +343,33 @@ export class ForecastReadRepository {
         where: {
           tenantId: input.tenantId,
           ledgerId: input.ledgerId,
-          dueDate: {
-            gte: new Date(
-              `${nextYear}-${String(nextMonth).padStart(2, '0')}-01T00:00:00.000Z`
-            ),
-            lt: new Date(
-              nextMonth === 12
-                ? `${nextYear + 1}-01-01T00:00:00.000Z`
-                : `${nextYear}-${String(nextMonth + 1).padStart(2, '0')}-01T00:00:00.000Z`
-            )
-          },
+          dueDate: { gte: nextStart, lt: nextEnd },
+          agreement: { status: 'ACTIVE' },
           status: { in: ['SCHEDULED', 'PLANNED'] }
         },
         include: { agreement: { select: { lenderName: true } } }
       }),
-      this.prisma.accountingPeriod.findFirst({
-        where: {
-          tenantId: input.tenantId,
-          ledgerId: input.ledgerId,
-          year: nextYear,
-          month: nextMonth
-        }
-      }),
-      this.prisma.planItem.findMany({
-        where: {
-          tenantId: input.tenantId,
-          ledgerId: input.ledgerId,
-          period: { year: nextYear, month: nextMonth }
-        }
-      })
+      nextPeriodRecord
+        ? this.prisma.planItem.findMany({
+            // 차월의 미확정 연결 거래는 선택월 현금에 들어가지 않으므로 예정액에 포함한다.
+            where: {
+              tenantId: input.tenantId,
+              ledgerId: input.ledgerId,
+              periodId: nextPeriodRecord.id
+            }
+          })
+        : []
     ]);
+    // 건너뛰거나 이미 처리한 일정도 동일 발생일의 규칙으로 되살리지 않는다.
+    const plannedDates = new Set(
+      nextPeriodPlanItemsRaw.map(
+        (item) =>
+          item.recurringRuleId +
+          '/' +
+          item.plannedDate.toISOString().slice(0, 10)
+      )
+    );
+    const plannedIds = new Set(nextPeriodPlanItemsRaw.map((item) => item.id));
 
     const metricsByPeriodId = new Map(periodMetrics);
 
@@ -442,35 +450,75 @@ export class ForecastReadRepository {
       ),
       targetCategoryJournalLines: categoryJournalLines.map((line) => ({
         ...mapForecastJournalLineRecord(line),
+        // 별도 수집 거래가 없는 역분개도 원전표와 같은 분류에서 상계한다.
         categoryName:
-          line.journalEntry?.sourceCollectedTransaction?.category?.name ?? null
+          line.journalEntry?.sourceCollectedTransaction?.category?.name ??
+          line.journalEntry?.reversesJournalEntry?.sourceCollectedTransaction
+            ?.category?.name ??
+          null
       })),
       targetCategoryPlanItems: categoryPlanItems.map((item) => ({
         ...mapForecastPlanItemRecord(item),
         categoryName: item.category?.name ?? null
       })),
-      activeRecurringRules: recurringRules.map((rule) => ({
-        id: rule.id,
-        title: rule.title,
-        amountWon: fromPrismaMoneyWon(rule.amountWon),
-        flowKind: (rule.ledgerTransactionType?.flowKind ?? 'EXPENSE') as
-          | 'INCOME'
-          | 'EXPENSE'
-          | 'TRANSFER',
-        frequency: rule.frequency
-      })),
-      activeInsurancePolicies: insurancePolicies.map((policy) => ({
-        id: policy.id,
-        provider: policy.provider,
-        productName: policy.productName,
-        monthlyPremiumWon: fromPrismaMoneyWon(policy.monthlyPremiumWon)
-      })),
-      nextMonthDebtRepayments: debtRepayments.map((repayment) => ({
-        id: repayment.id,
-        lenderName: repayment.agreement.lenderName,
-        totalAmount: fromPrismaMoneyWon(repayment.totalAmount),
-        dueDate: repayment.dueDate
-      })),
+      activeRecurringRules: recurringRules.flatMap((rule) => {
+        const flowKind =
+          rule.ledgerTransactionType?.flowKind ?? rule.category?.kind;
+        if (flowKind !== 'INCOME' && flowKind !== 'EXPENSE') return [];
+        const dates = buildPlannedDates(rule, nextStart, nextEnd).filter(
+          (date) =>
+            !plannedDates.has(rule.id + '/' + date.toISOString().slice(0, 10))
+        );
+        if (!dates.length) return [];
+        return [
+          {
+            id: rule.id,
+            title: rule.title,
+            flowKind,
+            frequency: rule.frequency,
+            amountWon: sumMoneyWon(
+              dates.map(() => fromPrismaMoneyWon(rule.amountWon))
+            )
+          }
+        ];
+      }),
+      activeInsurancePolicies: insurancePolicies
+        .filter((policy) => {
+          if (policy.linkedRecurringRuleId) return false;
+          const start =
+            policy.recurringStartDate ??
+            (policy.cycle === 'MONTHLY' ? nextStart : policy.renewalDate);
+          if (!start) return false;
+          return (
+            buildPlannedDates(
+              {
+                startDate: start,
+                endDate: policy.maturityDate,
+                dayOfMonth: policy.paymentDay,
+                frequency: policy.cycle
+              },
+              nextStart,
+              nextEnd
+            ).length > 0
+          );
+        })
+        .map((policy) => ({
+          id: policy.id,
+          provider: policy.provider,
+          productName: policy.productName,
+          monthlyPremiumWon: fromPrismaMoneyWon(policy.monthlyPremiumWon)
+        })),
+      nextMonthDebtRepayments: debtRepayments
+        .filter(
+          (item) =>
+            !item.linkedPlanItemId || !plannedIds.has(item.linkedPlanItemId)
+        )
+        .map((repayment) => ({
+          id: repayment.id,
+          lenderName: repayment.agreement.lenderName,
+          totalAmount: fromPrismaMoneyWon(repayment.totalAmount),
+          dueDate: repayment.dueDate
+        })),
       nextPeriod: nextPeriodRecord
         ? {
             id: nextPeriodRecord.id,

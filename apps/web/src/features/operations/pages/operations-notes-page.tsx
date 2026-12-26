@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import Link from 'next/link';
 import { type FormEvent, useState } from 'react';
 import type { OperationsNoteKind } from '@personal-erp/contracts';
@@ -39,6 +40,7 @@ const noteKinds: OperationsNoteKind[] = [
 ];
 
 export function OperationsNotesPage() {
+  const { canEdit } = useWorkspaceAccess();
   const queryClient = useQueryClient();
   const [kind, setKind] = useState<OperationsNoteKind>('GENERAL');
   const [title, setTitle] = useState('');
@@ -104,9 +106,12 @@ export function OperationsNotesPage() {
   const monthEndNoteCount =
     notes?.items.filter((item) => item.kind === 'MONTH_END').length ?? 0;
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    await createMutation.mutateAsync({
+    if (!canEdit || createMutation.isPending || !title.trim() || !body.trim()) {
+      return;
+    }
+    createMutation.mutate({
       kind,
       title,
       body,
@@ -146,8 +151,8 @@ export function OperationsNotesPage() {
             value: formatDateTime(notes?.items[0]?.createdAt ?? null)
           }
         ]}
-        primaryActionLabel="메모 작성"
-        primaryActionHref="#operations-note-create"
+        primaryActionLabel={canEdit ? '메모 작성' : undefined}
+        primaryActionHref={canEdit ? '#operations-note-create' : undefined}
         secondaryActionLabel="월 마감 보기"
         secondaryActionHref="/operations/month-end"
       />
@@ -197,79 +202,81 @@ export function OperationsNotesPage() {
       </SectionCard>
 
       <Grid container spacing={appLayout.sectionGap}>
-        <Grid size={{ xs: 12, lg: 5 }}>
-          <SectionCard
-            title="새 인수인계 메모"
-            description="텍스트 메모와 관련 화면 링크를 남겨 다음 운영자가 바로 확인할 수 있게 합니다."
-          >
-            <Stack
-              component="form"
-              spacing={2}
-              onSubmit={handleSubmit}
-              id="operations-note-create"
+        {canEdit ? (
+          <Grid size={{ xs: 12, lg: 5 }}>
+            <SectionCard
+              title="새 인수인계 메모"
+              description="텍스트 메모와 관련 화면 링크를 남겨 다음 운영자가 바로 확인할 수 있게 합니다."
             >
-              <TextField
-                select
-                label="구분"
-                value={kind}
-                onChange={(event) =>
-                  setKind(event.target.value as OperationsNoteKind)
-                }
-                fullWidth
+              <Stack
+                component="form"
+                spacing={2}
+                onSubmit={handleSubmit}
+                id="operations-note-create"
               >
-                {noteKinds.map((option) => (
-                  <MenuItem key={option} value={option}>
-                    {readOperationsNoteKindLabel(option)}
-                  </MenuItem>
-                ))}
-              </TextField>
-              <TextField
-                label="제목"
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                inputProps={{ maxLength: 191 }}
-                required
-                fullWidth
-              />
-              <TextField
-                label="관련 링크"
-                value={relatedHref}
-                onChange={(event) => setRelatedHref(event.target.value)}
-                placeholder="/operations/alerts"
-                inputProps={{ maxLength: 300 }}
-                fullWidth
-              />
-              <TextField
-                label="운영 기간 ID"
-                value={periodId}
-                onChange={(event) => setPeriodId(event.target.value)}
-                placeholder="선택 입력"
-                fullWidth
-              />
-              <TextField
-                label="내용"
-                value={body}
-                onChange={(event) => setBody(event.target.value)}
-                inputProps={{ maxLength: 5000 }}
-                minRows={6}
-                multiline
-                required
-                fullWidth
-              />
-              <Button
-                type="submit"
-                variant="contained"
-                disabled={
-                  createMutation.isPending || !title.trim() || !body.trim()
-                }
-              >
-                {createMutation.isPending ? '저장 중...' : '메모 저장'}
-              </Button>
-            </Stack>
-          </SectionCard>
-        </Grid>
+                <TextField
+                  select
+                  label="구분"
+                  value={kind}
+                  onChange={(event) =>
+                    setKind(event.target.value as OperationsNoteKind)
+                  }
+                  fullWidth
+                >
+                  {noteKinds.map((option) => (
+                    <MenuItem key={option} value={option}>
+                      {readOperationsNoteKindLabel(option)}
+                    </MenuItem>
+                  ))}
+                </TextField>
+                <TextField
+                  label="제목"
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  inputProps={{ maxLength: 191 }}
+                  required
+                  fullWidth
+                />
+                <TextField
+                  label="관련 링크"
+                  value={relatedHref}
+                  onChange={(event) => setRelatedHref(event.target.value)}
+                  placeholder="/operations/alerts"
+                  inputProps={{ maxLength: 300 }}
+                  fullWidth
+                />
+                <TextField
+                  label="운영 기간 ID"
+                  value={periodId}
+                  onChange={(event) => setPeriodId(event.target.value)}
+                  placeholder="선택 입력"
+                  fullWidth
+                />
+                <TextField
+                  label="내용"
+                  value={body}
+                  onChange={(event) => setBody(event.target.value)}
+                  inputProps={{ maxLength: 5000 }}
+                  minRows={6}
+                  multiline
+                  required
+                  fullWidth
+                />
+                <Button
+                  type="submit"
+                  variant="contained"
+                  disabled={
+                    createMutation.isPending || !title.trim() || !body.trim()
+                  }
+                >
+                  {createMutation.isPending ? '저장 중...' : '메모 저장'}
+                </Button>
+              </Stack>
+            </SectionCard>
+          </Grid>
+        ) : null}
 
-        <Grid size={{ xs: 12, lg: 7 }}>
+        <Grid size={{ xs: 12, lg: canEdit ? 7 : 12 }}>
           <SectionCard
             title="최근 인수인계 기록"
             description="작성자 정보와 관련 링크를 함께 남겨 후속 확인이 가능하도록 합니다."

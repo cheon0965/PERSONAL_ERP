@@ -8,9 +8,11 @@ import {
   TenantStatus
 } from '@prisma/client';
 import { ensureDefaultWorkspaceNavigation } from '../src/common/navigation/workspace-navigation-defaults';
+import { ensureBorrowingsAccountSubject } from '../src/common/prisma/ensure-borrowings-account-subject';
 import {
   readGenericAccountSubjectCode,
-  STANDARD_ACCOUNT_SUBJECT_CATALOG
+  STANDARD_ACCOUNT_SUBJECT_CATALOG,
+  STANDARD_ACCOUNT_SUBJECT_CODES
 } from '../src/common/prisma/standard-account-subject.catalog';
 
 // 이 파일은 레거시 Transaction 테이블 제거 이후에도
@@ -180,6 +182,18 @@ async function ensureBaseMasters(
   ledgerId: string
 ) {
   for (const subject of STANDARD_ACCOUNT_SUBJECT_CATALOG) {
+    if (subject.code === STANDARD_ACCOUNT_SUBJECT_CODES.BORROWINGS) {
+      const id = await ensureBorrowingsAccountSubject(prisma, {
+        tenantId,
+        ledgerId
+      });
+      if (!id) {
+        throw new Error(
+          `장부 ${ledgerId}의 2200 코드가 표준 차입금 계정과 충돌합니다.`
+        );
+      }
+      continue;
+    }
     await prisma.accountSubject.upsert({
       where: {
         ledgerId_code: {

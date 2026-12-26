@@ -33,6 +33,17 @@ export function selectOperationalPeriod<T extends ReportingPeriodRecord>(
   );
 }
 
+export function selectTrendPeriods<T extends ReportingPeriodRecord>(
+  periods: T[],
+  target: T
+) {
+  const month = target.year * 12 + target.month;
+  return periods.filter((period) => {
+    const distance = month - (period.year * 12 + period.month);
+    return distance >= 0 && distance < 4;
+  });
+}
+
 export function findLatestLockedPeriod<T extends ReportingPeriodRecord>(
   periods: T[]
 ): T | null {

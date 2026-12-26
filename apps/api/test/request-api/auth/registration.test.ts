@@ -110,8 +110,15 @@ test('POST /auth/register sends verification email and verified users can login'
       context.state.accountSubjects.filter(
         (candidate) => candidate.ledgerId === createdLedger.id
       ).length,
-      19
+      20
     );
+    const borrowings = context.state.accountSubjects.find(
+      (candidate) =>
+        candidate.ledgerId === createdLedger.id && candidate.code === '2200'
+    );
+    assert.equal(borrowings?.name, '차입금');
+    assert.equal(borrowings?.subjectKind, 'LIABILITY');
+    assert.equal(borrowings?.normalSide, 'CREDIT');
     assert.equal(
       context.state.ledgerTransactionTypes.filter(
         (candidate) => candidate.ledgerId === createdLedger.id
@@ -551,6 +558,49 @@ test('auth registration email endpoints enforce rate limits', async () => {
       (resendLimitResponse.body as { message: string }).message,
       '인증 메일 재발송 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.'
     );
+  } finally {
+    await context.close();
+  }
+});
+
+test('email verification leaves existing memberships, tenant status and catalog unchanged', async () => {
+  const context = await createRequestTestContext();
+  try {
+    const email = 'invited@example.com';
+    await context.request('/auth/register', {
+      method: 'POST',
+      body: buildRegisterRequest({
+        email,
+        name: 'Invited',
+        password: 'Owner1234!'
+      })
+    });
+    const person = context.state.users.find(
+      (candidate) => candidate.email === email
+    );
+    assert.ok(person);
+    context.state.memberships.push({
+      ...context.state.memberships[0]!,
+      id: 'invited',
+      role: 'EDITOR',
+      userId: person.id
+    });
+    context.state.tenants[0]!.status = 'SUSPENDED';
+    const count = context.state.accountSubjects.length;
+    const response = await context.request('/auth/verify-email', {
+      method: 'POST',
+      body: {
+        token: readEmailVerificationToken(context.state.sentEmails[0]?.text)
+      }
+    });
+    assert.equal(response.status, 200);
+    assert.equal(
+      context.state.memberships.find((m) => m.id === 'invited')?.role,
+      'EDITOR'
+    );
+    assert.equal(context.state.tenants[0]?.status, 'SUSPENDED');
+    assert.equal(context.state.accountSubjects.length, count);
+    assert.equal(context.state.tenants.length, 2);
   } finally {
     await context.close();
   }

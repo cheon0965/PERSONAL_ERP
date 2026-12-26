@@ -1,5 +1,6 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
 import * as React from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -135,17 +136,7 @@ export function InsurancePolicyForm({
       );
 
       if (!webRuntime.demoFallbackEnabled) {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: insurancePoliciesQueryKey
-          }),
-          queryClient.invalidateQueries({
-            queryKey: ['recurring-rules']
-          }),
-          queryClient.invalidateQueries({
-            queryKey: ['dashboard-summary']
-          })
-        ]);
+        await invalidateWorkspaceQueries(queryClient, 'recurring');
       }
     }
   });

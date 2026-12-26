@@ -160,6 +160,16 @@ export const mockAccountSubjects: AccountSubjectItem[] = [
     isActive: true
   },
   {
+    id: 'as-2200',
+    code: '2200',
+    name: '차입금',
+    statementType: 'BALANCE_SHEET',
+    normalSide: 'CREDIT',
+    subjectKind: 'LIABILITY',
+    isSystem: true,
+    isActive: true
+  },
+  {
     id: 'as-3100',
     code: '3100',
     name: '순자산',
@@ -261,6 +271,14 @@ export const mockLedgerTransactionTypes: LedgerTransactionTypeItem[] = [
     name: '기본 이체',
     flowKind: 'TRANSFER',
     postingPolicyKey: 'TRANSFER_BASIC',
+    isActive: true
+  },
+  {
+    id: 'ltt-card-payment',
+    code: 'CARD_PAYMENT',
+    name: '카드대금 결제',
+    flowKind: 'TRANSFER',
+    postingPolicyKey: 'CARD_PAYMENT',
     isActive: true
   },
   {

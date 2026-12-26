@@ -155,6 +155,11 @@ test('system admins can manage users, tenants, support context, and operations s
   try {
     addSystemAdminUser(context);
 
+    context.state.memberships.push({
+      ...context.state.memberships[1]!,
+      id: 'second-active-owner',
+      userId: 'user-1'
+    });
     const userDetailResponse = await context.request('/admin/users/user-2', {
       headers: context.authHeaders('system-admin-user')
     });
@@ -795,3 +800,95 @@ function assertInheritedMenu(
   assert.equal(item.isVisible, false);
   assert.deepEqual(item.allowedRoles, ['OWNER']);
 }
+
+test('a locked account cannot serve as the remaining owner when a member is suspended or removed', async () => {
+  const context = await createRequestTestContext();
+  try {
+    context.state.users[1]!.status = 'LOCKED';
+    context.state.memberships.push({
+      ...context.state.memberships[0]!,
+      id: 'locked-owner',
+      userId: 'user-2'
+    });
+    const headers = context.authHeaders();
+    const path = '/admin/members/membership-1';
+    assert.equal(
+      (
+        await context.request(path + '/status', {
+          method: 'PATCH',
+          headers,
+          body: { status: 'SUSPENDED' }
+        })
+      ).status,
+      400
+    );
+    assert.equal(
+      (await context.request(path, { method: 'DELETE', headers })).status,
+      400
+    );
+    assert.equal(context.state.memberships[0]?.status, 'ACTIVE');
+  } finally {
+    await context.close();
+  }
+});
+
+test('system administrators must transfer sole ownership before deactivating a user', async () => {
+  const context = await createRequestTestContext();
+  try {
+    addSystemAdminUser(context);
+    const headers = context.authHeaders('system-admin-user');
+    for (const status of ['LOCKED', 'DISABLED']) {
+      const response = await context.request('/admin/users/user-2/status', {
+        method: 'PATCH',
+        headers,
+        body: { status, reason: 'Review' }
+      });
+      assert.equal(response.status, 400);
+    }
+    assert.equal(context.state.users[1]?.status, 'ACTIVE');
+  } finally {
+    await context.close();
+  }
+});
+
+test('support context on a suspended tenant preserves system recovery and blocks workspace commands', async () => {
+  const context = await createRequestTestContext();
+  try {
+    addSystemAdminUser(context);
+    context.state.tenants[0]!.status = 'SUSPENDED';
+    const headers = context.authHeaders('system-admin-user');
+    assert.equal(
+      (
+        await context.request('/admin/support-context', {
+          method: 'POST',
+          headers,
+          body: { tenantId: 'tenant-1' }
+        })
+      ).status,
+      201
+    );
+    assert.equal(
+      (
+        await context.request('/operations/notes', {
+          method: 'POST',
+          headers,
+          body: { kind: 'GENERAL', title: 'Test', body: 'Test' }
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await context.request('/admin/tenants/tenant-1/status', {
+          method: 'PATCH',
+          headers,
+          body: { status: 'ACTIVE' }
+        })
+      ).status,
+      200
+    );
+    assert.equal(context.state.tenants[0]?.status, 'ACTIVE');
+  } finally {
+    await context.close();
+  }
+});

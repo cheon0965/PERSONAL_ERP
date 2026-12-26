@@ -133,6 +133,16 @@ export function createE2EAccountSubjects(): AccountSubjectItem[] {
       subjectKind: 'INCOME',
       isSystem: true,
       isActive: true
+    },
+    {
+      id: 'as-5100',
+      code: '5100',
+      name: '운영비용',
+      statementType: 'PROFIT_AND_LOSS',
+      normalSide: 'DEBIT',
+      subjectKind: 'EXPENSE',
+      isSystem: true,
+      isActive: true
     }
   ];
 }
@@ -153,6 +163,22 @@ export function createE2ELedgerTransactionTypes(): LedgerTransactionTypeItem[] {
       name: '기본 지출',
       flowKind: 'EXPENSE',
       postingPolicyKey: 'EXPENSE_BASIC',
+      isActive: true
+    },
+    {
+      id: 'ltt-transfer-basic',
+      code: 'TRANSFER_BASIC',
+      name: '기본 이체',
+      flowKind: 'TRANSFER',
+      postingPolicyKey: 'TRANSFER_BASIC',
+      isActive: true
+    },
+    {
+      id: 'ltt-card-payment',
+      code: 'CARD_PAYMENT',
+      name: '카드대금 결제',
+      flowKind: 'TRANSFER',
+      postingPolicyKey: 'CARD_PAYMENT',
       isActive: true
     }
   ];

@@ -1,15 +1,5 @@
 import { conflictError } from '../../../common/application/errors/app-error';
 
-type AccountSubjectKind =
-  | 'ASSET'
-  | 'LIABILITY'
-  | 'EQUITY'
-  | 'INCOME'
-  | 'EXPENSE';
-export type CarryForwardAccountSubjectKind = Extract<
-  AccountSubjectKind,
-  'ASSET' | 'LIABILITY' | 'EQUITY'
->;
 type AccountingPeriodStatus = 'OPEN' | 'IN_REVIEW' | 'CLOSING' | 'LOCKED';
 type OpeningBalanceSourceKind = string;
 
@@ -37,21 +27,13 @@ export function readPeriodBoundary(year: number, month: number) {
   };
 }
 
-export function isCarryForwardAccount(
-  subjectKind: AccountSubjectKind
-): subjectKind is CarryForwardAccountSubjectKind {
-  return (
-    subjectKind === 'ASSET' ||
-    subjectKind === 'LIABILITY' ||
-    subjectKind === 'EQUITY'
-  );
-}
-
 export function assertCarryForwardCanBeCanceled(input: {
   targetPeriodStatus: AccountingPeriodStatus;
   targetOpeningBalanceSourceKind: OpeningBalanceSourceKind | null;
   createdJournalEntryId: string | null;
   targetUsageCounts: {
+    planItems: number;
+    operationalNotes: number;
     collectedTransactions: number;
     importBatches: number;
     journalEntries: number;
@@ -72,6 +54,15 @@ export function assertCarryForwardCanBeCanceled(input: {
   if (input.targetOpeningBalanceSourceKind !== 'CARRY_FORWARD') {
     throw conflictError(
       '다음 운영 기간의 오프닝 잔액 출처가 차기 이월이 아니어서 취소할 수 없습니다.'
+    );
+  }
+
+  if (
+    input.targetUsageCounts.planItems > 0 ||
+    input.targetUsageCounts.operationalNotes > 0
+  ) {
+    throw conflictError(
+      '다음 운영 기간에 계획 또는 운영 메모가 있어 차기 이월을 취소할 수 없습니다.'
     );
   }
 

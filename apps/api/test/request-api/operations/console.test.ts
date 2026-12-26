@@ -180,6 +180,101 @@ test('POST /operations/exports escapes spreadsheet formula cells in CSV output',
   }
 });
 
+test('month-end counts the full current period and isolates expense plans and ledger events', async () => {
+  const context = await createRequestTestContext();
+  try {
+    seedOperationsConsoleState(context);
+    const {
+      collectedTransactions,
+      planItems,
+      workspaceAuditEvents,
+      openingBalanceSnapshots
+    } = context.state;
+    const transaction = collectedTransactions.find(
+      (item) => item.id === 'ctx-operations-review-1'
+    )!;
+    for (let index = 0; index < 50; index++) {
+      collectedTransactions.push({ ...transaction, id: 'pending-' + index });
+    }
+    collectedTransactions.push({
+      ...transaction,
+      id: 'another-period',
+      periodId: 'another',
+      occurredOn: new Date('2026-04-01')
+    });
+    planItems.push({
+      ...planItems.find((item) => item.id === 'plan-operations-open-1')!,
+      id: 'income',
+      ledgerTransactionTypeId: 'ltt-1-income',
+      plannedAmount: 900_000
+    });
+    workspaceAuditEvents.push({
+      ...workspaceAuditEvents.find(
+        (item) => item.id === 'audit-operations-failed-1'
+      )!,
+      id: 'other-failure',
+      ledgerId: 'ledger-2',
+      eventName: 'other-ledger',
+      occurredAt: new Date('2026-04-12')
+    });
+    const expense = planItems.find(
+      (item) => item.id === 'plan-operations-open-1'
+    )!;
+    planItems.push(
+      { ...expense, id: 'restored', status: PlanItemStatus.MATCHED },
+      { ...expense, id: 'pending', status: PlanItemStatus.MATCHED }
+    );
+    transaction.matchedPlanItemId = 'pending';
+    collectedTransactions.push({
+      ...transaction,
+      id: 'reversed',
+      matchedPlanItemId: 'restored',
+      status: CollectedTransactionStatus.CORRECTED
+    });
+    const batch = context.state.importBatches.find(
+      (item) => item.id === 'import-operations-1'
+    )!;
+    batch.periodId = null;
+    const failed = context.state.importedRows.find(
+      (item) => item.id === 'import-row-operations-2'
+    )!;
+    context.state.importBatches.push({
+      ...batch,
+      id: 'last-month',
+      uploadedAt: new Date('2026-02-28')
+    });
+    context.state.importedRows.push({
+      ...failed,
+      id: 'previous-failure',
+      batchId: 'last-month'
+    });
+    openingBalanceSnapshots.length = 0;
+    const response = await context.request('/operations/summary', {
+      headers: context.authHeaders()
+    });
+    assert.equal(response.status, 200);
+    const { monthEnd, exceptions } =
+      response.body as import('@personal-erp/contracts').OperationsHubSummary;
+    assert.equal(monthEnd.remainingPlanItemCount, 3);
+    assert.equal(monthEnd.remainingPlannedExpenseWon, 60_000);
+    assert.equal(monthEnd.failedImportRowCount, 1);
+    assert.equal(monthEnd.unresolvedTransactionCount, 51);
+    assert.ok(monthEnd.blockers.some((text) => text.includes('기초 잔액')));
+    assert.equal(
+      exceptions.items.find((item) => item.kind === 'COLLECTED_TRANSACTION')
+        ?.lastOccurredAt,
+      transaction.occurredOn.toISOString()
+    );
+    assert.equal(
+      exceptions.items.find((item) => item.kind === 'AUDIT_EVENT')?.count,
+      1
+    );
+    assert.equal(JSON.stringify(response.body).includes('other-ledger'), false);
+  } finally {
+    await context.close();
+  }
+});
+
 function seedOperationsConsoleState(
   context: Awaited<ReturnType<typeof createRequestTestContext>>
 ) {

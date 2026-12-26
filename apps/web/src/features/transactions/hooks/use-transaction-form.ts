@@ -1,5 +1,6 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
 import * as React from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -7,7 +8,7 @@ import type {
   AccountingPeriodItem,
   CollectedTransactionDetailItem,
   CollectedTransactionItem,
-  UpdateCollectedTransactionRequest
+  CreateCollectedTransactionRequest
 } from '@personal-erp/contracts';
 import { useForm } from 'react-hook-form';
 import {
@@ -22,7 +23,9 @@ import {
   fundingAccountsQueryKey,
   getCategories,
   getFundingAccounts,
+  getLedgerTransactionTypes,
   getReferenceDataReadiness,
+  ledgerTransactionTypesQueryKey,
   referenceDataReadinessQueryKey
 } from '@/features/reference-data/api/reference-data.api';
 import { buildErrorFeedback } from '@/shared/api/fetch-json';
@@ -32,7 +35,6 @@ import type { FeedbackAlertValue } from '@/shared/ui/feedback-alert';
 import { resolveStatusLabel } from '@/shared/ui/status-chip';
 import {
   buildCollectedTransactionFallbackItem,
-  collectedTransactionDetailQueryKey,
   collectedTransactionsQueryKey,
   createCollectedTransaction,
   mergeCollectedTransactionItem,
@@ -40,8 +42,10 @@ import {
 } from '../api/transactions.api';
 import { resolveManualCollectedTransactionPostingStatus } from '../model/transaction-workflow';
 import {
-  buildPreservedPostingDimensionPayload,
-  mapDetailToFormInput
+  buildPostingDimensionPayload,
+  buildTransactionUpdate,
+  mapDetailToFormInput,
+  resolveTransferOptions
 } from '../model/transaction-form.mapper';
 import {
   resolveInitialBusinessDate,
@@ -56,7 +60,7 @@ type SubmitFeedback = FeedbackAlertValue;
 type SaveTransactionMutationInput = {
   mode: TransactionFormMode;
   collectedTransactionId?: string;
-  payload: UpdateCollectedTransactionRequest;
+  payload: CreateCollectedTransactionRequest;
   fallback: CollectedTransactionItem;
 };
 
@@ -120,6 +124,11 @@ export function useTransactionForm(input: {
     }
   });
   const selectedType = form.watch('type');
+  const transferTypesQuery = useQuery({
+    queryKey: ledgerTransactionTypesQueryKey,
+    queryFn: getLedgerTransactionTypes,
+    enabled: selectedType === 'TRANSFER'
+  });
   const selectedFundingAccountId = form.watch('accountId');
   const selectedLedgerTransactionTypeId = form.watch('ledgerTransactionTypeId');
   const selectedCounterpartyFundingAccountId = form.watch(
@@ -127,15 +136,39 @@ export function useTransactionForm(input: {
   );
   const selectedFundingAccountDirection = form.watch('fundingAccountDirection');
   const selectedCategoryId = form.watch('categoryId');
-  const availableFundingAccounts = React.useMemo(
+  const eligibleAccounts = React.useMemo(
     () =>
       fundingAccounts.filter(
         (fundingAccount) =>
           fundingAccount.status === 'ACTIVE' ||
-          fundingAccount.id === selectedFundingAccountId
+          fundingAccount.id === input.initialTransaction?.fundingAccountId ||
+          fundingAccount.id ===
+            input.initialTransaction?.counterpartyFundingAccountId
       ),
-    [fundingAccounts, selectedFundingAccountId]
+    [fundingAccounts, input.initialTransaction]
   );
+  const transfer = React.useMemo(
+    () =>
+      selectedType === 'TRANSFER'
+        ? resolveTransferOptions(
+            transferTypesQuery.data ?? [],
+            eligibleAccounts,
+            {
+              accountId: selectedFundingAccountId,
+              ledgerTransactionTypeId: selectedLedgerTransactionTypeId
+            }
+          )
+        : null,
+    [
+      eligibleAccounts,
+      selectedType,
+      selectedFundingAccountId,
+      selectedLedgerTransactionTypeId,
+      transferTypesQuery.data
+    ]
+  );
+  const availableFundingAccounts =
+    transfer?.primaryAccounts ?? eligibleAccounts;
   const filteredCategories = React.useMemo(
     () =>
       categories.filter(
@@ -146,13 +179,14 @@ export function useTransactionForm(input: {
     [categories, selectedCategoryId, selectedType]
   );
   const predictedStatus = React.useMemo(() => {
-    const postingDimensions = buildPreservedPostingDimensionPayload(
+    const postingDimensions = buildPostingDimensionPayload(
       {
         type: selectedType,
         accountId: selectedFundingAccountId,
         ledgerTransactionTypeId: selectedLedgerTransactionTypeId,
         counterpartyFundingAccountId: selectedCounterpartyFundingAccountId,
-        fundingAccountDirection: selectedFundingAccountDirection
+        fundingAccountDirection:
+          transfer?.fixedDirection ?? selectedFundingAccountDirection
       },
       input.initialTransaction
     );
@@ -171,6 +205,7 @@ export function useTransactionForm(input: {
     selectedFundingAccountDirection,
     selectedFundingAccountId,
     selectedLedgerTransactionTypeId,
+    transfer,
     selectedType
   ]);
 
@@ -184,38 +219,21 @@ export function useTransactionForm(input: {
       if (mode === 'edit' && collectedTransactionId) {
         return updateCollectedTransaction(
           collectedTransactionId,
-          payload,
+          buildTransactionUpdate(payload),
           fallback
         );
       }
 
       return createCollectedTransaction(payload, fallback);
     },
-    onSuccess: async (saved, variables) => {
+    onSuccess: async (saved) => {
       queryClient.setQueryData<CollectedTransactionItem[]>(
         collectedTransactionsQueryKey,
         (current) => mergeCollectedTransactionItem(current, saved)
       );
 
       if (!webRuntime.demoFallbackEnabled) {
-        const invalidations = [
-          queryClient.invalidateQueries({
-            queryKey: collectedTransactionsQueryKey
-          }),
-          queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
-        ];
-
-        if (variables.mode === 'edit' && variables.collectedTransactionId) {
-          invalidations.push(
-            queryClient.invalidateQueries({
-              queryKey: collectedTransactionDetailQueryKey(
-                variables.collectedTransactionId
-              )
-            })
-          );
-        }
-
-        await Promise.all(invalidations);
+        await invalidateWorkspaceQueries(queryClient, 'transactions');
       }
     }
   });
@@ -228,16 +246,6 @@ export function useTransactionForm(input: {
       });
     }
   }, [availableFundingAccounts, form]);
-
-  React.useEffect(() => {
-    const currentCategoryId = form.getValues('categoryId');
-    if (
-      currentCategoryId &&
-      !filteredCategories.some((category) => category.id === currentCategoryId)
-    ) {
-      form.setValue('categoryId', '');
-    }
-  }, [filteredCategories, form]);
 
   React.useEffect(() => {
     setFeedback(null);
@@ -273,12 +281,15 @@ export function useTransactionForm(input: {
     }
   }, [collectingPeriods, form, preferredPeriod]);
 
-  const referenceError = fundingAccountsError ?? categoriesError;
+  const referenceError =
+    fundingAccountsError ??
+    (transfer ? transferTypesQuery.error : categoriesError);
   const canSaveInPeriod = collectingPeriods.length > 0;
   const isBusy =
     mutation.isPending ||
     form.formState.isSubmitting ||
     availableFundingAccounts.length === 0 ||
+    (transfer !== null && !transfer.type) ||
     Boolean(referenceError) ||
     !canSaveInPeriod ||
     (input.mode === 'edit' && !input.initialTransaction);
@@ -322,20 +333,40 @@ export function useTransactionForm(input: {
       return;
     }
 
+    if (
+      values.type === 'TRANSFER' &&
+      (!transfer?.type ||
+        (values.counterpartyFundingAccountId &&
+          !transfer.counterparties.some(
+            (account) => account.id === values.counterpartyFundingAccountId
+          )))
+    ) {
+      setFeedback({
+        severity: 'error',
+        message: '이체 유형과 상대 자금수단의 조합을 확인해 주세요.'
+      });
+      return;
+    }
     const selectedCategory = filteredCategories.find(
       (category) => category.id === values.categoryId
     );
-    const payload: UpdateCollectedTransactionRequest = {
+    const payload: CreateCollectedTransactionRequest = {
       title: values.title.trim(),
       type: values.type,
       amountWon: values.amountWon,
       businessDate: values.businessDate,
       fundingAccountId: values.accountId,
-      ...buildPreservedPostingDimensionPayload(
-        values,
+      ...buildPostingDimensionPayload(
+        {
+          ...values,
+          ledgerTransactionTypeId:
+            transfer?.type?.id ?? values.ledgerTransactionTypeId,
+          fundingAccountDirection:
+            transfer?.fixedDirection ?? values.fundingAccountDirection
+        },
         input.initialTransaction
       ),
-      categoryId: values.categoryId || undefined,
+      categoryId: transfer ? undefined : values.categoryId || undefined,
       memo: values.memo.trim() || undefined
     };
 
@@ -410,6 +441,7 @@ export function useTransactionForm(input: {
     selectedType,
     setFeedback,
     submit,
+    transfer,
     submitLabel: input.mode === 'edit' ? '수집 거래 수정' : '수집 거래 등록'
   };
 }

@@ -2,13 +2,11 @@ import { Injectable } from '@nestjs/common';
 import type { RequiredWorkspaceContext } from '../../../../common/auth/required-workspace.util';
 import { WorkspaceAuditEventsService } from '../../../../common/infrastructure/operational/workspace-audit-events.service';
 import type { RequestWithContext } from '../../../../common/infrastructure/operational/request-context';
-import { PrismaService } from '../../../../common/prisma/prisma.service';
 import { AdminMemberCommandSupportService } from './admin-member-command.support';
 
 @Injectable()
 export class RemoveTenantMemberHandler {
   constructor(
-    private readonly prisma: PrismaService,
     private readonly auditEvents: WorkspaceAuditEventsService,
     private readonly commandSupport: AdminMemberCommandSupportService
   ) {}
@@ -18,22 +16,11 @@ export class RemoveTenantMemberHandler {
     request: RequestWithContext,
     membershipId: string
   ): Promise<void> {
-    const membership = await this.commandSupport.findMembershipInWorkspace(
+    const { membership } = await this.commandSupport.changeMembership(
       workspace,
-      membershipId
+      membershipId,
+      { status: 'REMOVED' }
     );
-
-    if (membership.role === 'OWNER') {
-      await this.commandSupport.assertAnotherActiveOwner(
-        workspace,
-        membership.id
-      );
-    }
-
-    await this.prisma.tenantMembership.update({
-      where: { id: membership.id },
-      data: { status: 'REMOVED' }
-    });
 
     await this.auditEvents.record({
       workspace,

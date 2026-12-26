@@ -1,5 +1,7 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
+
 import * as React from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,7 +20,7 @@ import type {
   PlanItemItem
 } from '@personal-erp/contracts';
 import { buildErrorFeedback } from '@/shared/api/fetch-json';
-import { useAuthSession } from '@/shared/auth/auth-provider';
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import { formatWon } from '@/shared/lib/format';
 import { useDomainHelp } from '@/shared/lib/use-domain-help';
 import { useAppNotification } from '@/shared/providers/notification-provider';
@@ -41,10 +43,7 @@ import {
   getJournalEntries,
   journalEntriesQueryKey
 } from '@/features/journal-entries/api/journal-entries.api';
-import {
-  collectedTransactionsQueryKey,
-  confirmCollectedTransaction
-} from '@/features/transactions/api/transactions.api';
+import { confirmCollectedTransaction } from '@/features/transactions/api/transactions.api';
 import {
   buildPlanItemsFallbackView,
   generatePlanItems,
@@ -76,7 +75,8 @@ export function PlanItemsPage({ mode = 'list' }: PlanItemsPageProps) {
   const searchParams = useSearchParams();
   const highlightedPlanItemId = searchParams?.get('planItemId') ?? null;
   const periodSearchParam = searchParams?.get('periodId') ?? null;
-  const { user } = useAuthSession();
+  const { canManage: canGenerate, canEdit: canConfirmCollectedTransactions } =
+    useWorkspaceAccess();
   const [selectedPeriodId, setSelectedPeriodId] = React.useState('');
   const [feedback, setFeedback] = React.useState<FeedbackAlertValue>(null);
   const [tableFilters, setTableFilters] = React.useState<PlanItemsTableFilters>(
@@ -151,9 +151,7 @@ export function PlanItemsPage({ mode = 'list' }: PlanItemsPageProps) {
         items: result.items,
         summary: result.summary
       });
-      await queryClient.invalidateQueries({
-        queryKey: planItemsQueryKey(result.period.id)
-      });
+      await invalidateWorkspaceQueries(queryClient, 'transactions');
     }
   });
   const confirmMutation = useMutation({
@@ -175,14 +173,7 @@ export function PlanItemsPage({ mode = 'list' }: PlanItemsPageProps) {
         `${createdEntry.entryNumber} 전표를 생성하고 연결된 수집 거래를 확정했습니다.`
       );
 
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['plan-items'] }),
-        queryClient.invalidateQueries({
-          queryKey: collectedTransactionsQueryKey
-        }),
-        queryClient.invalidateQueries({ queryKey: journalEntriesQueryKey }),
-        queryClient.invalidateQueries({ queryKey: accountingPeriodsQueryKey })
-      ]);
+      await invalidateWorkspaceQueries(queryClient, 'journal');
     },
     onError: (error) => {
       setFeedback(
@@ -194,15 +185,6 @@ export function PlanItemsPage({ mode = 'list' }: PlanItemsPageProps) {
     }
   });
 
-  const membershipRole = user?.currentWorkspace?.membership.role ?? null;
-  const canGenerate =
-    membershipRole === 'OWNER' ||
-    membershipRole === 'MANAGER' ||
-    membershipRole === 'EDITOR';
-  const canConfirmCollectedTransactions =
-    membershipRole === 'OWNER' ||
-    membershipRole === 'MANAGER' ||
-    membershipRole === 'EDITOR';
   const view = planItemsQuery.data;
   const summary = view?.summary ?? null;
   const journalEntriesById = React.useMemo(
@@ -276,7 +258,7 @@ export function PlanItemsPage({ mode = 'list' }: PlanItemsPageProps) {
         linkedJournalEntryIdByCollectedTransaction,
         onConfirm: (item) => {
           setFeedback(null);
-          void confirmMutation.mutateAsync(item);
+          confirmMutation.mutate(item);
         }
       }),
     [
@@ -293,7 +275,7 @@ export function PlanItemsPage({ mode = 'list' }: PlanItemsPageProps) {
   useDomainHelp(buildPlanItemsHelpContext(mode));
 
   const handleGeneratePlanItems = React.useCallback(async () => {
-    if (!selectedPeriod) {
+    if (!selectedPeriod || !canGenerate || mutation.isPending) {
       return;
     }
 
@@ -309,7 +291,7 @@ export function PlanItemsPage({ mode = 'list' }: PlanItemsPageProps) {
         buildErrorFeedback(error, '계획 항목을 생성하지 못했습니다.')
       );
     }
-  }, [mutation, selectedPeriod]);
+  }, [canGenerate, mutation, selectedPeriod]);
 
   return (
     <Stack spacing={appLayout.pageGap}>
@@ -500,7 +482,7 @@ export function PlanItemsPage({ mode = 'list' }: PlanItemsPageProps) {
 
           {!canGenerate ? (
             <Alert severity="info" variant="outlined">
-              계획 생성은 소유자, 관리자, 편집자만 실행할 수 있습니다.
+              계획 생성은 소유자와 관리자만 실행할 수 있습니다.
             </Alert>
           ) : null}
         </>

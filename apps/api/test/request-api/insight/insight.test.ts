@@ -7,6 +7,9 @@ import {
 } from '@prisma/client';
 import { createRequestTestContext } from '../../support/request-api/index';
 
+// acc-1은 전월 마감 잔액에 당월 전표를 더하고 acc-1b는 등록 잔액을 유지한다.
+const currentBalance = 5_200_000 + 3_000_000 - 84_000 + 3_500_000;
+
 test('GET /dashboard/summary returns a workspace-period operational summary', async () => {
   const context = await createRequestTestContext();
 
@@ -26,12 +29,12 @@ test('GET /dashboard/summary returns a workspace-period operational summary', as
       '2026-03'
     );
     assert.equal(summary.basisStatus, 'LIVE_OPERATIONS');
-    assert.equal(summary.actualBalanceWon, 5_500_000);
+    assert.equal(summary.actualBalanceWon, currentBalance);
     assert.equal(summary.confirmedIncomeWon, 3_000_000);
     assert.equal(summary.confirmedExpenseWon, 84_000);
     assert.equal(summary.remainingPlannedExpenseWon, 75_000);
-    assert.equal(summary.expectedMonthEndBalanceWon, 5_425_000);
-    assert.equal(summary.safetySurplusWon, 4_925_000);
+    assert.equal(summary.expectedMonthEndBalanceWon, currentBalance - 75_000);
+    assert.equal(summary.safetySurplusWon, currentBalance - 75_000 - 500_000);
     assert.equal(
       (summary.officialComparison as Record<string, unknown>).monthLabel,
       '2026-02'
@@ -66,15 +69,21 @@ test('GET /forecast/monthly returns a workspace-period forecast for the selected
       '2026-03'
     );
     assert.equal(forecast.basisStatus, 'LIVE_OPERATIONS');
-    assert.equal(forecast.actualBalanceWon, 5_500_000);
+    assert.equal(forecast.actualBalanceWon, currentBalance);
     assert.equal(forecast.confirmedIncomeWon, 3_000_000);
     assert.equal(forecast.expectedIncomeWon, 0);
     assert.equal(forecast.confirmedExpenseWon, 84_000);
     assert.equal(forecast.remainingPlannedExpenseWon, 75_000);
     assert.equal(forecast.sinkingFundWon, 210_000);
     assert.equal(forecast.minimumReserveWon, 500_000);
-    assert.equal(forecast.expectedMonthEndBalanceWon, 5_215_000);
-    assert.equal(forecast.safetySurplusWon, 4_715_000);
+    assert.equal(
+      forecast.expectedMonthEndBalanceWon,
+      currentBalance - 75_000 - 210_000
+    );
+    assert.equal(
+      forecast.safetySurplusWon,
+      currentBalance - 75_000 - 210_000 - 500_000
+    );
     assert.equal(Array.isArray(forecast.notes), true);
     assert.equal('accounts' in forecast, false);
     assert.equal('transactions' in forecast, false);

@@ -49,17 +49,17 @@ export class CreateInsurancePolicyDto implements CreateInsurancePolicyRequest {
   categoryId!: string;
 
   @ApiProperty()
-  @IsDateString()
+  @IsDateString({ strict: true })
   recurringStartDate!: string;
 
   @ApiProperty({ required: false })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   renewalDate?: string;
 
   @ApiProperty({ required: false })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   maturityDate?: string;
 
   @ApiProperty({ required: false })

@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import Link from 'next/link';
 import {
   Alert,
@@ -21,6 +22,7 @@ import { TransactionsTableSection } from './transactions-page.sections';
 import { useTransactionsPage } from '../hooks/use-transactions-page';
 
 export function TransactionsPage() {
+  const { canEdit } = useWorkspaceAccess();
   const page = useTransactionsPage();
   const readiness =
     page.referenceDataReadinessQuery.data?.isReadyForTransactionEntry ?? false;
@@ -55,6 +57,7 @@ export function TransactionsPage() {
         ]}
         primaryActionLabel="수집 거래 등록"
         primaryActionOnClick={page.openCreateDrawer}
+        primaryActionDisabled={!canEdit}
         secondaryActionLabel="계획 항목 보기"
         secondaryActionHref="/plan-items"
       />
@@ -107,7 +110,8 @@ export function TransactionsPage() {
       <TransactionsTableSection
         currentPeriod={page.currentPeriod}
         collectingPeriods={page.collectingPeriods}
-        rows={page.visibleTransactions}
+        rows={page.tableTransactions}
+        gridFilter={page.gridFilter}
         journalEntriesById={page.journalEntriesById}
         keyword={page.keyword}
         fundingAccountName={page.fundingAccountName}

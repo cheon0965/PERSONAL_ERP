@@ -1,5 +1,7 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
+
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -18,6 +20,7 @@ import type {
 } from '@personal-erp/contracts';
 import { buildErrorFeedback } from '@/shared/api/fetch-json';
 import { useAuthSession } from '@/shared/auth/auth-provider';
+import { readWorkspaceAccess } from '@/shared/auth/workspace-access';
 import { useDomainHelp } from '@/shared/lib/use-domain-help';
 import { useAppNotification } from '@/shared/providers/notification-provider';
 import {
@@ -131,14 +134,7 @@ export function CarryForwardsPage({
         },
         buildCarryForwardFallback(input.period)
       ),
-    onSuccess: async (result) => {
-      await queryClient.invalidateQueries({
-        queryKey: carryForwardQueryKey(result.sourcePeriod.id)
-      });
-      await queryClient.invalidateQueries({
-        queryKey: accountingPeriodsQueryKey
-      });
-    }
+    onSuccess: () => invalidateWorkspaceQueries(queryClient, 'periods')
   });
 
   const cancelMutation = useMutation({
@@ -148,20 +144,12 @@ export function CarryForwardsPage({
         { reason: '사용자 요청으로 차기 이월 취소' },
         buildCancelCarryForwardFallback(viewToCancel)
       ),
-    onSuccess: async (result) => {
-      await queryClient.invalidateQueries({
-        queryKey: carryForwardQueryKey(result.sourcePeriod.id)
-      });
-      await queryClient.invalidateQueries({
-        queryKey: accountingPeriodsQueryKey
-      });
-    }
+    onSuccess: () => invalidateWorkspaceQueries(queryClient, 'periods')
   });
 
   const membershipRole = user?.currentWorkspace?.membership.role ?? null;
-  const canGenerate =
-    membershipRole === 'OWNER' || membershipRole === 'MANAGER';
-  const canCancel = membershipRole === 'OWNER';
+  const { canManage: canGenerate } = readWorkspaceAccess(user);
+  const canCancel = canGenerate && membershipRole === 'OWNER';
   const canRegenerate = canCancel;
   const view = carryForwardQuery.data;
   const hasCarryForward = view != null;

@@ -13,7 +13,7 @@ import {
   TextField,
   Typography
 } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import {
   authWorkspacesQueryKey,
@@ -21,7 +21,6 @@ import {
 } from '@/features/auth/api/auth.api';
 import { readErrorUserMessage } from '@/shared/api/fetch-json';
 import { useAuthSession } from '@/shared/auth/auth-provider';
-import { workspaceSettingsQueryKey } from '../api/settings.api';
 
 type DeleteWorkspaceDialogProps = {
   open: boolean;
@@ -35,7 +34,6 @@ export function DeleteWorkspaceDialog({
   onDeleted
 }: DeleteWorkspaceDialogProps) {
   const router = useRouter();
-  const queryClient = useQueryClient();
   const { deleteWorkspace, user } = useAuthSession();
   const [confirmationSlug, setConfirmationSlug] = React.useState('');
   const currentWorkspace = user?.currentWorkspace ?? null;
@@ -72,12 +70,7 @@ export function DeleteWorkspaceDialog({
 
       return deleteWorkspace(currentWorkspace.tenant.id);
     },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: authWorkspacesQueryKey });
-      await queryClient.invalidateQueries({
-        queryKey: workspaceSettingsQueryKey
-      });
-      queryClient.clear();
+    onSuccess: () => {
       onDeleted?.();
       onClose();
       router.refresh();

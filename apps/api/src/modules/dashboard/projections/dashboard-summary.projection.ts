@@ -4,6 +4,7 @@ import { mapAccountingPeriodRecordToItem } from '../../accounting-periods/public
 import {
   buildOperationalHighlights,
   buildTrendPoint,
+  resolveReportingCash,
   summarizeJournalLines,
   summarizeRemainingPlanItems
 } from '../../reporting/model/reporting-metrics';
@@ -18,14 +19,13 @@ export function projectDashboardSummary(
     readModel.minimumReserveWon ?? DEFAULT_MINIMUM_RESERVE_WON;
   const confirmed = summarizeJournalLines(readModel.targetJournalLines);
   const remainingPlan = summarizeRemainingPlanItems({
-    planItems: readModel.targetPlanItems,
+    planItems:
+      readModel.basisStatus === 'OFFICIAL_LOCKED'
+        ? []
+        : readModel.targetPlanItems,
     ledgerTransactionTypes: readModel.ledgerTransactionTypes
   });
-  const actualBalanceWon =
-    readModel.basisStatus === 'OFFICIAL_LOCKED'
-      ? (readModel.targetClosingSnapshot?.cashBalanceWon ??
-        readModel.currentFundingBalanceWon)
-      : readModel.currentFundingBalanceWon;
+  const actualBalanceWon = resolveReportingCash(readModel);
   const expectedMonthEndBalanceWon = subtractMoneyWon(
     addMoneyWon(actualBalanceWon, remainingPlan.plannedIncomeWon),
     remainingPlan.plannedExpenseWon
@@ -65,7 +65,7 @@ export function projectDashboardSummary(
     trend: readModel.trend.map((item) => {
       const metrics = summarizeJournalLines(item.journalLines);
       const plans = summarizeRemainingPlanItems({
-        planItems: item.planItems,
+        planItems: item.period.status === 'LOCKED' ? [] : item.planItems,
         ledgerTransactionTypes: readModel.ledgerTransactionTypes
       });
 
@@ -117,7 +117,10 @@ function buildWarnings(readModel: DashboardSummaryReadModel) {
     );
   }
 
-  if (readModel.targetPlanItems.length === 0) {
+  if (
+    readModel.basisStatus === 'LIVE_OPERATIONS' &&
+    readModel.targetPlanItems.length === 0
+  ) {
     warnings.push(
       '현재 기간에 남아 있는 계획 항목이 없어 운영 전망은 확정 전표 중심으로 계산합니다.'
     );

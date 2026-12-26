@@ -125,7 +125,25 @@ class PrismaJournalEntryAdjustmentContext extends JournalEntryAdjustmentContext 
       include: journalEntryItemInclude
     });
 
-    return record ? mapAdjustmentRecord(record) : null;
+    if (!record) return null;
+    // 역분개를 다시 조정하면 원거래와 상환 일정은 취소 상태인데 원장만 되살아난다.
+    if (record.reversesJournalEntryId) {
+      throw new ConflictException(
+        '반전 전표는 다시 반전하거나 정정할 수 없습니다. 거래를 새로 등록해 주세요.'
+      );
+    }
+    if (
+      record.sourceKind === 'OPENING_BALANCE' ||
+      record.sourceKind === 'CARRY_FORWARD'
+    ) {
+      throw new ConflictException(
+        '기초 잔액과 이월은 일반 전표 조정으로 변경할 수 없습니다.'
+      );
+    }
+    return {
+      ...mapAdjustmentRecord(record),
+      hasPostedRepayment: !!record.postedLiabilityRepayment
+    };
   }
 
   async updateStatusInWorkspace(
@@ -295,16 +313,20 @@ class PrismaJournalEntryAdjustmentContext extends JournalEntryAdjustmentContext 
         isActive: true
       },
       select: {
-        id: true
+        id: true,
+        subjectKind: true
       }
     });
 
-    const activeAccountSubjectIds = new Set(
-      activeAccountSubjects.map((candidate) => candidate.id)
+    const subjectKinds = new Map(
+      activeAccountSubjects.map((candidate) => [
+        candidate.id,
+        candidate.subjectKind
+      ])
     );
 
     for (const line of lines) {
-      if (!activeAccountSubjectIds.has(line.accountSubjectId)) {
+      if (!subjectKinds.has(line.accountSubjectId)) {
         throw new BadRequestException(
           'One or more journal lines reference an unknown active account subject.'
         );
@@ -328,10 +350,22 @@ class PrismaJournalEntryAdjustmentContext extends JournalEntryAdjustmentContext 
         }
       });
 
-      if (!fundingAccount) {
-        throw new BadRequestException(
-          'One or more journal lines reference an unknown funding account.'
-        );
+      if (!fundingAccount || fundingAccount.status !== 'ACTIVE') {
+        throw new BadRequestException('활성 상태의 자금수단을 선택해 주세요.');
+      }
+      const requiredKind =
+        fundingAccount.type === 'CARD' ? 'LIABILITY' : 'ASSET';
+      for (const line of lines) {
+        if (line.fundingAccountId !== fundingAccountId) continue;
+        if (
+          subjectKinds.get(line.accountSubjectId) !== requiredKind ||
+          (fundingAccount.linkedAccountSubjectId &&
+            fundingAccount.linkedAccountSubjectId !== line.accountSubjectId)
+        ) {
+          throw new BadRequestException(
+            '정정 전표의 자금수단과 계정과목이 일치하지 않습니다.'
+          );
+        }
       }
     }
   }
@@ -342,6 +376,7 @@ function mapAdjustmentRecord(
 ): JournalEntryAdjustmentRecord {
   return {
     id: record.id,
+    periodId: record.periodId,
     entryNumber: record.entryNumber,
     status: record.status,
     sourceCollectedTransaction: record.sourceCollectedTransaction

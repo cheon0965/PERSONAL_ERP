@@ -262,14 +262,30 @@ function FundingAccountSummaryCards({
   summary: FundingAccountOverviewResponse;
 }) {
   const { totals } = summary;
+  const isCard = summary.accounts.some(
+    (item) =>
+      item.id === summary.selectedFundingAccountId && item.type === 'CARD'
+  );
 
   return (
     <Grid container spacing={appLayout.sectionGap}>
       <Grid size={{ xs: 12, md: 6, xl: 3 }}>
         <SummaryCard
-          title="현재 자금 잔액"
+          title={
+            isCard
+              ? '현재 카드 미지급금'
+              : summary.selectedFundingAccountId
+                ? '현재 자금 잔액'
+                : '현재 순자금 잔액'
+          }
           value={formatWon(totals.liveBalanceWon)}
-          subtitle={`${totals.activeFundingAccountCount}개 활성 자금수단의 현재 잔액입니다.`}
+          subtitle={
+            summary.selectedFundingAccountId
+              ? isCard
+                ? '카드 사용 시 늘고 대금 결제 시 줄어듭니다.'
+                : '선택한 자금수단의 현재 잔액입니다.'
+              : '통장과 현금 합계에서 카드 미지급금을 뺀 금액입니다.'
+          }
           tone="primary"
           icon={AccountBalanceWalletRoundedIcon}
         />

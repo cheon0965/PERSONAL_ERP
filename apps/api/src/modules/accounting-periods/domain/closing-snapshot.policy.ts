@@ -243,3 +243,85 @@ export function assertPostedJournalEntriesBalanced(
     }
   }
 }
+
+/** 이월 생성과 다음 달 마감 검증에 동일한 손익 대체 기준을 적용한다. */
+export function buildCarryForwardLines(input: {
+  closingLines: Array<{
+    accountSubjectId: string;
+    accountSubject: { code: string; subjectKind: AccountSubjectKind };
+    fundingAccountId: string | null;
+    balanceAmount: number;
+  }>;
+  periodPnLAmount: number;
+  netAssetsAccountSubjectId?: string;
+}) {
+  const lines = input.closingLines.flatMap((line) => {
+    const kind = line.accountSubject.subjectKind;
+    if (kind === 'INCOME' || kind === 'EXPENSE') return [];
+    return [
+      {
+        accountSubjectId: line.accountSubjectId,
+        accountSubjectKind: kind,
+        accountSubjectCode: line.accountSubject.code,
+        fundingAccountId: line.fundingAccountId,
+        balanceAmount: line.balanceAmount
+      }
+    ];
+  });
+  if (input.periodPnLAmount === 0) return lines;
+  const netAssets = lines.find(
+    (line) =>
+      line.accountSubjectCode === '3100' &&
+      line.accountSubjectKind === 'EQUITY' &&
+      line.fundingAccountId === null
+  );
+  if (netAssets) {
+    netAssets.balanceAmount = addMoneyWon(
+      netAssets.balanceAmount,
+      input.periodPnLAmount
+    );
+    return lines.filter((line) => line.balanceAmount !== 0);
+  }
+  if (!input.netAssetsAccountSubjectId) {
+    throw validationError(
+      '당기손익 이월에 필요한 3100 순자산 계정과목을 찾을 수 없습니다.'
+    );
+  }
+  lines.push({
+    accountSubjectId: input.netAssetsAccountSubjectId,
+    accountSubjectKind: 'EQUITY',
+    accountSubjectCode: '3100',
+    fundingAccountId: null,
+    balanceAmount: input.periodPnLAmount
+  });
+  return lines;
+}
+
+type SnapshotBalance = Pick<
+  AggregatedClosingSnapshotLine,
+  'accountSubjectId' | 'fundingAccountId' | 'balanceAmount'
+>;
+
+export function assertCarryForwardBalances(
+  expected: SnapshotBalance[],
+  actual: SnapshotBalance[]
+) {
+  const key = (line: SnapshotBalance) =>
+    JSON.stringify([line.accountSubjectId, line.fundingAccountId]);
+  const balances = new Map(
+    expected.map((line) => [key(line), line.balanceAmount])
+  );
+  const consistent =
+    expected.length === actual.length &&
+    balances.size === expected.length &&
+    actual.every(
+      (line) =>
+        balances.get(key(line)) === line.balanceAmount &&
+        balances.delete(key(line))
+    );
+  if (!consistent) {
+    throw validationError(
+      '기초 잔액의 계정과목별·자금수단별 잔액이 전월 마감 이월액과 일치하지 않습니다.'
+    );
+  }
+}

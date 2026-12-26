@@ -1,11 +1,14 @@
 'use client';
 
+import { authWorkspacesQueryKey } from '@/features/auth/api/auth.api';
+
 import { useEffect, useState } from 'react';
-import { Alert, Button, Grid, MenuItem, Stack, TextField } from '@mui/material';
+import { Alert, Button, Grid, Stack, TextField } from '@mui/material';
 import type { UpdateWorkspaceSettingsRequest } from '@personal-erp/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { buildErrorFeedback } from '@/shared/api/fetch-json';
 import { useAuthSession } from '@/shared/auth/auth-provider';
+import { readWorkspaceAccess } from '@/shared/auth/workspace-access';
 import { membershipRoleLabelMap } from '@/shared/auth/auth-labels';
 import { useDomainHelp } from '@/shared/lib/use-domain-help';
 import {
@@ -29,11 +32,10 @@ import {
 } from '../model/settings-labels';
 import { SettingsSectionNav } from '../components/settings-section-nav';
 
-const editableStatuses = ['TRIAL', 'ACTIVE', 'SUSPENDED', 'ARCHIVED'] as const;
-
 export function WorkspaceSettingsPage() {
   const queryClient = useQueryClient();
   const { refreshUser, user } = useAuthSession();
+  const supportMode = user?.currentWorkspace?.supportContext?.enabled === true;
   const [feedback, setFeedback] = useState<FeedbackAlertValue>(null);
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
   const [deleteWorkspaceOpen, setDeleteWorkspaceOpen] = useState(false);
@@ -66,7 +68,13 @@ export function WorkspaceSettingsPage() {
     });
   }, [workspaceQuery.data]);
 
-  const canManage = workspaceQuery.data?.canManage ?? false;
+  const canManage =
+    readWorkspaceAccess(user).canManage &&
+    workspaceQuery.data?.canManage === true &&
+    workspaceQuery.data.ledger.status === 'ACTIVE' &&
+    (workspaceQuery.data.tenant.status === 'ACTIVE' ||
+      workspaceQuery.data.tenant.status === 'TRIAL') &&
+    workspaceQuery.data.ledger.baseCurrency === 'KRW';
   const mutation = useMutation({
     mutationFn: (input: UpdateWorkspaceSettingsRequest) =>
       updateWorkspaceSettings(input, workspaceQuery.data!),
@@ -75,9 +83,10 @@ export function WorkspaceSettingsPage() {
         severity: 'success',
         message: '사업장 설정을 저장했습니다.'
       });
-      await queryClient.invalidateQueries({
-        queryKey: workspaceSettingsQueryKey
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: workspaceSettingsQueryKey }),
+        queryClient.invalidateQueries({ queryKey: authWorkspacesQueryKey })
+      ]);
       await refreshUser();
     },
     onError: (error) => {
@@ -90,26 +99,25 @@ export function WorkspaceSettingsPage() {
   useDomainHelp({
     title: '사업장 설정 화면 도움말',
     description:
-      '사업장 설정은 현재 사업장 이름, 상태, 기본 장부 기준값을 관리하는 화면입니다.',
+      '현재 사업장과 장부의 상태를 확인하고 이름과 시간대를 관리합니다.',
     primaryEntity: '사업장 / 장부',
     relatedEntities: ['운영 기간', '재무제표 스냅샷'],
     truthSource:
-      '여기서 저장한 사업장 상태, 기본 장부 이름, 통화, 시간대가 운영 월과 보고 화면의 기본 기준이 됩니다.',
+      '사업장 상태와 기준 통화는 조회 전용입니다. 기본 장부의 기준 통화는 원화(KRW)입니다.',
     supplementarySections: [
       {
         title: '변경 전에 확인할 것',
         items: [
           '상단의 사업장, 장부 상태, 열린 시작 월, 마감 완료 월을 보고 현재 운영 중인 장부가 맞는지 확인합니다.',
           '사업장 이름과 장부 이름은 사용자가 화면에서 식별하는 기준이므로 실제 운영 명칭에 맞춰 저장합니다.',
-          '통화와 시간대는 월 운영, 거래일 입력, 보고 기준에 영향을 주므로 운영 중 변경 전 팀 기준을 확인합니다.'
+          '장부 시간대가 월 운영 및 거래일 입력 기준과 일치하는지 확인합니다.'
         ]
       },
       {
         title: '저장 후 확인',
         items: [
           '설정 저장 후 상단 사용자/사업장 표시가 새 이름으로 보이는지 확인합니다.',
-          '상태를 중지 또는 보관으로 바꾼 경우 일반 운영 화면 접근이 의도대로 제한되는지 확인합니다.',
-          '시간대나 통화 기준을 바꿨다면 운영 월과 보고 화면의 표시 기준을 다시 확인합니다.'
+          '시간대를 바꿨다면 운영 월과 보고 화면의 표시 기준을 다시 확인합니다.'
         ]
       },
       {
@@ -146,7 +154,7 @@ export function WorkspaceSettingsPage() {
       <PageHeader
         eyebrow="설정"
         title="사업장 설정"
-        description="현재 사업장의 이름, 상태와 기본 장부 기준값을 한 화면에서 관리합니다."
+        description="사업장과 장부의 상태를 확인하고 이름과 시간대를 관리합니다."
         badges={[
           {
             label: readTenantStatusLabel(
@@ -185,6 +193,7 @@ export function WorkspaceSettingsPage() {
           !canManage || mutation.isPending || !workspaceQuery.data
         }
         secondaryActionLabel="사업장 추가"
+        secondaryActionDisabled={supportMode}
         secondaryActionOnClick={() => setCreateWorkspaceOpen(true)}
       />
 
@@ -199,7 +208,8 @@ export function WorkspaceSettingsPage() {
             ? (membershipRoleLabelMap[user.currentWorkspace.membership.role] ??
               user.currentWorkspace.membership.role)
             : '-'}{' '}
-          입니다. 사업장 설정 수정은 소유자 또는 관리자만 수행할 수 있습니다.
+          입니다. 원화 장부가 활성화된 운영 또는 체험 사업장에서 소유자와
+          관리자가 설정을 수정할 수 있습니다.
         </Alert>
       ) : null}
 
@@ -247,25 +257,13 @@ export function WorkspaceSettingsPage() {
             </Grid>
             <Grid size={{ xs: 12, md: 6 }}>
               <TextField
-                select
                 fullWidth
                 label="사업장 상태"
-                value={form.tenantStatus}
-                disabled={!canManage}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    tenantStatus: event.target
-                      .value as UpdateWorkspaceSettingsRequest['tenantStatus']
-                  }))
-                }
-              >
-                {editableStatuses.map((status) => (
-                  <MenuItem key={status} value={status}>
-                    {readTenantStatusLabel(status)}
-                  </MenuItem>
-                ))}
-              </TextField>
+                value={readTenantStatusLabel(
+                  workspaceQuery.data?.tenant.status ?? null
+                )}
+                slotProps={{ input: { readOnly: true } }}
+              />
             </Grid>
             <Grid size={{ xs: 12, md: 6 }}>
               <TextField
@@ -286,13 +284,7 @@ export function WorkspaceSettingsPage() {
                 fullWidth
                 label="기준 통화"
                 value={form.baseCurrency}
-                disabled={!canManage}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    baseCurrency: event.target.value.toUpperCase()
-                  }))
-                }
+                slotProps={{ input: { readOnly: true } }}
               />
             </Grid>
             <Grid size={{ xs: 12, md: 6 }}>
@@ -323,6 +315,7 @@ export function WorkspaceSettingsPage() {
             <Button
               variant="outlined"
               sx={{ ml: 1 }}
+              disabled={supportMode}
               onClick={() => setCreateWorkspaceOpen(true)}
             >
               사업장 추가
@@ -331,6 +324,11 @@ export function WorkspaceSettingsPage() {
               variant="outlined"
               color="error"
               sx={{ ml: 1 }}
+              disabled={
+                supportMode ||
+                !canManage ||
+                user?.currentWorkspace?.membership.role !== 'OWNER'
+              }
               onClick={() => setDeleteWorkspaceOpen(true)}
             >
               사업장 삭제

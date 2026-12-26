@@ -1,5 +1,6 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
@@ -27,6 +28,7 @@ import { webRuntime } from '@/shared/config/env';
 import { useDomainHelp } from '@/shared/lib/use-domain-help';
 import { useAppNotification } from '@/shared/providers/notification-provider';
 import type { FeedbackAlertValue } from '@/shared/ui/feedback-alert';
+import { useGridFilteredRows } from '@/shared/ui/use-grid-filtered-rows';
 import {
   buildTransactionCompletedMessage,
   readTransactionDrawerDescription,
@@ -77,6 +79,9 @@ export function useTransactionsPage() {
   const highlightedTransactionId = searchParams?.get('transactionId') ?? null;
   const highlightedPlanItemId = searchParams?.get('planItemId') ?? null;
   const queryClient = useQueryClient();
+  function invalidatePostedTransactions() {
+    return invalidateWorkspaceQueries(queryClient, 'journal');
+  }
   const { notifySuccess } = useAppNotification();
   const [feedback, setFeedback] = React.useState<SubmitFeedback>(null);
   const [keyword, setKeyword] = React.useState('');
@@ -133,13 +138,7 @@ export function useTransactionsPage() {
         `${createdEntry.entryNumber} 전표를 생성하고 수집 거래를 확정했습니다.`
       );
 
-      // 확정 성공 시 수집 거래와 전표 목록을 함께 갱신해야 같은 화면에서 즉시 POSTED 흐름이 보입니다.
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: collectedTransactionsQueryKey
-        }),
-        queryClient.invalidateQueries({ queryKey: journalEntriesQueryKey })
-      ]);
+      await invalidatePostedTransactions();
     },
     onError: (error) => {
       setFeedback(
@@ -162,14 +161,7 @@ export function useTransactionsPage() {
         notifySuccess(`${result.succeededCount}건을 전표로 일괄 확정했습니다.`);
       }
 
-      // 대시보드 요약도 전표 반영 여부에 의존하므로 거래/전표 캐시와 함께 무효화합니다.
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: collectedTransactionsQueryKey
-        }),
-        queryClient.invalidateQueries({ queryKey: journalEntriesQueryKey }),
-        queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
-      ]);
+      await invalidatePostedTransactions();
     },
     onError: (error) => {
       setFeedback(
@@ -195,12 +187,7 @@ export function useTransactionsPage() {
       });
 
       if (!webRuntime.demoFallbackEnabled) {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: collectedTransactionsQueryKey
-          }),
-          queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
-        ]);
+        await invalidateWorkspaceQueries(queryClient, 'transactions');
       }
     },
     onError: (error) => {
@@ -329,7 +316,7 @@ export function useTransactionsPage() {
       postingStatus
     ]
   );
-  const visibleTransactions = React.useMemo(
+  const tableTransactions = React.useMemo(
     () =>
       prioritizeVisibleTransactions({
         filteredTransactions,
@@ -338,6 +325,8 @@ export function useTransactionsPage() {
       }),
     [filteredTransactions, highlightedPlanItemId, highlightedTransactionId]
   );
+  const gridFilter = useGridFilteredRows(tableTransactions);
+  const visibleTransactions = gridFilter.rows;
   const visibleConfirmableTransactions = React.useMemo(
     () => visibleTransactions.filter(canConfirmCollectedTransaction),
     [visibleTransactions]
@@ -401,7 +390,7 @@ export function useTransactionsPage() {
 
   function confirmTransaction(transaction: CollectedTransactionItem) {
     setFeedback(null);
-    void confirmMutation.mutateAsync(transaction);
+    confirmMutation.mutate(transaction);
   }
 
   function bulkConfirmTransactions() {
@@ -429,7 +418,7 @@ export function useTransactionsPage() {
     }
 
     setFeedback(null);
-    void bulkConfirmMutation.mutateAsync({
+    bulkConfirmMutation.mutate({
       transactionIds: targetTransactions.map((transaction) => transaction.id)
     });
   }
@@ -440,7 +429,7 @@ export function useTransactionsPage() {
     }
 
     setFeedback(null);
-    void deleteMutation.mutateAsync(deleteTarget);
+    deleteMutation.mutate(deleteTarget);
   }
 
   function handleFormCompleted(
@@ -503,6 +492,8 @@ export function useTransactionsPage() {
     setSelectedTransactionIds,
     transactionsQuery,
     visibleConfirmableTransactionCount: visibleConfirmableTransactions.length,
-    visibleTransactions
+    visibleTransactions,
+    gridFilter,
+    tableTransactions
   };
 }

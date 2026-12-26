@@ -377,17 +377,17 @@ export async function cleanupIntegrationWorkspaceFixture(
       tenantId: fixture.tenantId
     }
   });
-  await prisma.accountSubject.deleteMany({
-    where: {
-      tenantId: fixture.tenantId
-    }
-  });
   await prisma.category.deleteMany({
     where: {
       tenantId: fixture.tenantId
     }
   });
   await prisma.account.deleteMany({
+    where: {
+      tenantId: fixture.tenantId
+    }
+  });
+  await prisma.accountSubject.deleteMany({
     where: {
       tenantId: fixture.tenantId
     }

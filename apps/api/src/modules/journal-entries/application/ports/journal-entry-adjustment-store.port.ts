@@ -25,7 +25,9 @@ export type CollectedTransactionStatusValue =
   | 'LOCKED';
 
 export type JournalEntryAdjustmentRecord = {
+  hasPostedRepayment?: boolean;
   id: string;
+  periodId: string;
   entryNumber: string;
   status: JournalEntryStatus;
   sourceCollectedTransaction: {

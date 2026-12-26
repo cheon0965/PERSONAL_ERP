@@ -58,6 +58,8 @@ export type FinancialStatementGenerationContext = {
   } | null;
   journalLines: Array<{
     id: string;
+    journalEntryId: string;
+    journalEntry: { sourceKind: string };
     debitAmount: number;
     creditAmount: number;
     accountSubject: {
@@ -66,6 +68,8 @@ export type FinancialStatementGenerationContext = {
       subjectKind: AccountSubjectKind;
     };
     fundingAccount: {
+      id: string;
+      type: 'BANK' | 'CASH' | 'CARD';
       name: string;
     } | null;
   }>;
@@ -83,6 +87,7 @@ export abstract class FinancialStatementGenerationPort {
     tenantId: string;
     ledgerId: string;
     periodId: string;
+    sourceClosingSnapshotId: string;
     currency: string;
     payloads: Array<[FinancialStatementKind, FinancialStatementPayload]>;
   }): Promise<void>;

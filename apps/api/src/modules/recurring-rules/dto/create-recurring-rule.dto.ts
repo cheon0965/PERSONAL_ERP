@@ -45,10 +45,10 @@ export class CreateRecurringRuleDto implements CreateRecurringRuleRequest {
   @Min(1)
   @Max(31)
   dayOfMonth?: number;
-  @ApiProperty() @IsDateString() startDate!: string;
+  @ApiProperty() @IsDateString({ strict: true }) startDate!: string;
   @ApiProperty({ required: false })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   endDate?: string;
   @ApiProperty({ required: false })
   @IsOptional()

@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { QueryProvider } from '@/shared/providers/query-provider';
+import { readSessionCacheScope, readWorkspaceAccess } from './workspace-access';
 import type {
   AuthenticatedUser,
   CreateWorkspaceRequest,
@@ -17,6 +18,8 @@ import {
   switchCurrentWorkspace
 } from '@/features/auth/api/auth.api';
 import {
+  advanceSessionRevision,
+  getSessionRevision,
   getStoredAccessToken,
   clearStoredAccessToken,
   setRefreshSessionHandler,
@@ -48,7 +51,6 @@ const AuthSessionContext = React.createContext<AuthSessionContextValue | null>(
 );
 
 export function AuthProvider({ children }: React.PropsWithChildren) {
-  const queryClient = useQueryClient();
   const [status, setStatus] = React.useState<AuthStatus>('loading');
   const [user, setUser] = React.useState<AuthenticatedUser | null>(null);
   const didBootstrapRef = React.useRef(false);
@@ -56,28 +58,23 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
 
   const applyUnauthenticatedState = React.useCallback(() => {
     clearStoredAccessToken();
-    queryClient.clear();
     sessionCacheScopeRef.current = null;
-    React.startTransition(() => {
-      setUser(null);
-      setStatus('unauthenticated');
-    });
-  }, [queryClient]);
+    setUser(null);
+    setStatus('unauthenticated');
+  }, []);
 
   const applyAuthenticatedState = React.useCallback(
     (nextUser: AuthenticatedUser) => {
       const nextSessionCacheScope = readSessionCacheScope(nextUser);
       if (sessionCacheScopeRef.current !== nextSessionCacheScope) {
-        queryClient.clear();
+        advanceSessionRevision();
         sessionCacheScopeRef.current = nextSessionCacheScope;
       }
 
-      React.startTransition(() => {
-        setUser(nextUser);
-        setStatus('authenticated');
-      });
+      setUser(nextUser);
+      setStatus('authenticated');
     },
-    [queryClient]
+    []
   );
 
   React.useEffect(() => {
@@ -91,13 +88,19 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   }, [applyUnauthenticatedState]);
 
   const restoreSession = React.useCallback(async () => {
+    const revision = getSessionRevision();
     try {
       const result = await refreshSession();
+      if (revision !== getSessionRevision()) {
+        return null;
+      }
       setStoredAccessToken(result.accessToken);
       applyAuthenticatedState(result.user);
       return result.accessToken;
     } catch {
-      applyUnauthenticatedState();
+      if (revision === getSessionRevision()) {
+        applyUnauthenticatedState();
+      }
       return null;
     }
   }, [applyAuthenticatedState, applyUnauthenticatedState]);
@@ -117,26 +120,12 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
 
     didBootstrapRef.current = true;
 
-    let isCancelled = false;
-    React.startTransition(() => {
-      setStatus('loading');
-    });
-
-    void restoreSession().then((nextToken) => {
-      if (isCancelled || nextToken) {
-        return;
-      }
-
-      applyUnauthenticatedState();
-    });
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [applyUnauthenticatedState, restoreSession]);
+    void restoreSession();
+  }, [restoreSession]);
 
   const login = React.useCallback(
     async (input: LoginRequest) => {
+      advanceSessionRevision();
       React.startTransition(() => {
         setStatus('loading');
       });
@@ -164,6 +153,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   }, [applyUnauthenticatedState]);
 
   const refreshUser = React.useCallback(async () => {
+    const revision = getSessionRevision();
     const accessToken = getStoredAccessToken();
     if (!accessToken) {
       applyUnauthenticatedState();
@@ -172,10 +162,15 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
 
     try {
       const nextUser = await getCurrentUser(accessToken);
+      if (revision !== getSessionRevision()) {
+        return null;
+      }
       applyAuthenticatedState(nextUser);
       return nextUser;
     } catch {
-      applyUnauthenticatedState();
+      if (revision === getSessionRevision()) {
+        applyUnauthenticatedState();
+      }
       return null;
     }
   }, [applyAuthenticatedState, applyUnauthenticatedState]);
@@ -241,7 +236,9 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
 
   return (
     <AuthSessionContext.Provider value={value}>
-      {children}
+      <QueryProvider key={readSessionCacheScope(user)}>
+        {children}
+      </QueryProvider>
     </AuthSessionContext.Provider>
   );
 }
@@ -255,13 +252,7 @@ export function useAuthSession(): AuthSessionContextValue {
   return context;
 }
 
-function readSessionCacheScope(user: AuthenticatedUser): string {
-  const currentWorkspace = user.currentWorkspace;
-
-  return [
-    user.id,
-    currentWorkspace?.tenant.id ?? 'no-tenant',
-    currentWorkspace?.ledger?.id ?? 'no-ledger',
-    currentWorkspace?.supportContext?.enabled === true ? 'support' : 'normal'
-  ].join(':');
+export function useWorkspaceAccess() {
+  const { user } = useAuthSession();
+  return readWorkspaceAccess(user);
 }

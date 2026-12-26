@@ -5,7 +5,7 @@ import type {
   FundingAccountOverviewTotals,
   FundingAccountOverviewTransactionItem
 } from '@personal-erp/contracts';
-import { sumMoneyWon } from '@personal-erp/money';
+import { subtractMoneyWon, sumMoneyWon } from '@personal-erp/money';
 import { fetchJson } from '@/shared/api/fetch-json';
 
 export type GetFundingAccountStatusSummaryInput = {
@@ -78,9 +78,9 @@ const mockAccounts: FundingAccountOverviewAccountItem[] = [
     type: 'CARD',
     status: 'ACTIVE',
     bootstrapStatus: 'NOT_REQUIRED',
-    openingBalanceWon: -420_000,
-    liveBalanceWon: -620_000,
-    basisClosingBalanceWon: -720_000,
+    openingBalanceWon: 420_000,
+    liveBalanceWon: 620_000,
+    basisClosingBalanceWon: 720_000,
     incomeWon: 0,
     expenseWon: 940_000,
     transferInWon: 420_000,
@@ -88,7 +88,7 @@ const mockAccounts: FundingAccountOverviewAccountItem[] = [
     netFlowWon: -520_000,
     remainingPlannedIncomeWon: 0,
     remainingPlannedExpenseWon: 180_000,
-    expectedClosingBalanceWon: -900_000,
+    expectedClosingBalanceWon: 900_000,
     transactionCount: 11,
     pendingTransactionCount: 2,
     postedTransactionCount: 9,
@@ -203,6 +203,7 @@ function buildFundingAccountStatusFallback(
   const scopedAccounts = selectedFundingAccountId
     ? mockAccounts.filter((account) => account.id === selectedFundingAccountId)
     : mockAccounts;
+  const totals = buildTotals(scopedAccounts, !selectedFundingAccountId);
   const scopedTransactions = mockTransactions.filter(
     (transaction) =>
       !selectedFundingAccountId ||
@@ -226,7 +227,7 @@ function buildFundingAccountStatusFallback(
     },
     basis,
     selectedFundingAccountId,
-    totals: buildTotals(scopedAccounts),
+    totals,
     accounts: mockAccounts,
     trend: [
       {
@@ -263,10 +264,10 @@ function buildFundingAccountStatusFallback(
         periodId: 'period-demo-live',
         monthLabel: '2026-03',
         periodStatus: 'OPEN',
-        incomeWon: buildTotals(scopedAccounts).incomeWon,
-        expenseWon: buildTotals(scopedAccounts).expenseWon,
-        netFlowWon: buildTotals(scopedAccounts).netFlowWon,
-        closingBalanceWon: buildTotals(scopedAccounts).basisClosingBalanceWon,
+        incomeWon: totals.incomeWon,
+        expenseWon: totals.expenseWon,
+        netFlowWon: totals.netFlowWon,
+        closingBalanceWon: totals.basisClosingBalanceWon,
         isOfficial: false
       }
     ],
@@ -309,21 +310,29 @@ function buildFundingAccountStatusFallback(
 }
 
 function buildTotals(
-  accounts: FundingAccountOverviewAccountItem[]
+  accounts: FundingAccountOverviewAccountItem[],
+  allAccounts: boolean
 ): FundingAccountOverviewTotals {
+  const balance = (
+    account: FundingAccountOverviewAccountItem,
+    value: number
+  ) =>
+    allAccounts && account.type === 'CARD' ? subtractMoneyWon(0, value) : value;
   return {
     fundingAccountCount: accounts.length,
     activeFundingAccountCount: accounts.filter(
       (account) => account.status === 'ACTIVE'
     ).length,
     openingBalanceWon: sumMoneyWon(
-      accounts.map((account) => account.openingBalanceWon)
+      accounts.map((account) => balance(account, account.openingBalanceWon))
     ),
     liveBalanceWon: sumMoneyWon(
-      accounts.map((account) => account.liveBalanceWon)
+      accounts.map((account) => balance(account, account.liveBalanceWon))
     ),
     basisClosingBalanceWon: sumMoneyWon(
-      accounts.map((account) => account.basisClosingBalanceWon)
+      accounts.map((account) =>
+        balance(account, account.basisClosingBalanceWon)
+      )
     ),
     incomeWon: sumMoneyWon(accounts.map((account) => account.incomeWon)),
     expenseWon: sumMoneyWon(accounts.map((account) => account.expenseWon)),
@@ -341,7 +350,9 @@ function buildTotals(
       accounts.map((account) => account.remainingPlannedExpenseWon)
     ),
     expectedClosingBalanceWon: sumMoneyWon(
-      accounts.map((account) => account.expectedClosingBalanceWon)
+      accounts.map((account) =>
+        balance(account, account.expectedClosingBalanceWon)
+      )
     ),
     transactionCount: accounts.reduce(
       (count, account) => count + account.transactionCount,

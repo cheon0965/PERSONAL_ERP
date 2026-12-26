@@ -112,16 +112,19 @@ export class BulkConfirmCollectedTransactionsUseCase {
 }
 
 function normalizeTransactionIds(transactionIds?: string[]): string[] | null {
-  if (!transactionIds) {
+  if (transactionIds === undefined) {
     return null;
   }
 
-  const normalized = [
-    ...new Set(
-      transactionIds
-        .map((transactionId) => transactionId.trim())
-        .filter(Boolean)
-    )
-  ];
-  return normalized.length > 0 ? normalized : null;
+  if (
+    !Array.isArray(transactionIds) ||
+    !transactionIds.length ||
+    transactionIds.some((id) => typeof id !== 'string' || !id.trim())
+  ) {
+    throw validationError(
+      '선택한 수집 거래 ID 목록에 비어 있는 값이 있습니다.'
+    );
+  }
+
+  return [...new Set(transactionIds.map((id) => id.trim()))];
 }

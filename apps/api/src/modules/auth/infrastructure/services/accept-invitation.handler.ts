@@ -67,6 +67,17 @@ export class AcceptInvitationHandler {
           );
         }
 
+        const tenant = await tx.tenant.findUnique({
+          where: { id: invitation.tenantId },
+          select: { status: true }
+        });
+        if (!tenant || !['ACTIVE', 'TRIAL'].includes(tenant.status)) {
+          throw createInvitationError(
+            'inactive_tenant',
+            '초대 대상 사업장이 활성 상태가 아닙니다.'
+          );
+        }
+
         const user = await tx.user.findUnique({
           where: { email: invitation.normalizedEmail },
           select: { id: true, emailVerifiedAt: true }
@@ -85,13 +96,27 @@ export class AcceptInvitationHandler {
           }
         });
 
+        if (existingMembership && existingMembership.status !== 'INVITED') {
+          throw createInvitationError(
+            'invalid_membership_status',
+            '초대 대상 멤버 상태가 변경되었습니다.'
+          );
+        }
+        const inviter = await tx.tenantMembership.findFirst({
+          where: {
+            id: invitation.invitedByMembershipId,
+            tenantId: invitation.tenantId
+          },
+          select: { id: true }
+        });
+
         if (existingMembership) {
           await tx.tenantMembership.update({
             where: { id: existingMembership.id },
             data: {
               role: invitation.role,
               status: 'ACTIVE',
-              invitedByMembershipId: invitation.invitedByMembershipId
+              invitedByMembershipId: inviter?.id ?? null
             }
           });
         } else {
@@ -101,7 +126,7 @@ export class AcceptInvitationHandler {
               userId: user.id,
               role: invitation.role,
               status: 'ACTIVE',
-              invitedByMembershipId: invitation.invitedByMembershipId
+              invitedByMembershipId: inviter?.id ?? null
             }
           });
         }

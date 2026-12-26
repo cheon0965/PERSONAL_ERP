@@ -1,5 +1,8 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
+
 import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Stack } from '@mui/material';
@@ -84,6 +87,7 @@ export function VehiclesPage({
 }: {
   section?: VehicleWorkspaceSection;
 }) {
+  const { canManage } = useWorkspaceAccess();
   const queryClient = useQueryClient();
   const { notifySuccess } = useAppNotification();
   const [feedback, setFeedback] = React.useState<SubmitFeedback>(null);
@@ -295,15 +299,7 @@ export function VehiclesPage({
       );
       setDeleteTarget(null);
 
-      await queryClient.invalidateQueries({
-        queryKey:
-          deletedTarget.kind === 'fuel'
-            ? vehicleFuelLogsQueryKey
-            : vehicleMaintenanceLogsQueryKey
-      });
-      await queryClient.invalidateQueries({
-        queryKey: vehicleOperatingSummaryQueryKey
-      });
+      await invalidateWorkspaceQueries(queryClient, 'transactions');
     },
     onError: (error) => {
       setFeedback(
@@ -457,7 +453,7 @@ export function VehiclesPage({
         metadataSingleRow
         primaryActionLabel={primaryAction.label}
         primaryActionOnClick={primaryAction.onClick}
-        primaryActionDisabled={primaryAction.disabled}
+        primaryActionDisabled={!canManage || primaryAction.disabled}
         secondaryActionLabel={secondaryAction.label}
         secondaryActionHref={secondaryAction.href}
       />
@@ -565,7 +561,7 @@ export function VehiclesPage({
         }}
         onConfirm={() => {
           if (deleteTarget) {
-            void deleteMutation.mutateAsync(deleteTarget);
+            deleteMutation.mutate(deleteTarget);
           }
         }}
       />

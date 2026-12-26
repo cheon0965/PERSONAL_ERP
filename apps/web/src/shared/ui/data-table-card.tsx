@@ -1,8 +1,17 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode
+} from 'react';
 import {
   DataGrid,
+  gridFilterModelSelector,
+  gridFilteredSortedRowIdsSelector,
+  useGridApiRef,
   type DataGridProps,
   type GridColDef,
   type GridRowId,
@@ -11,6 +20,7 @@ import {
 } from '@mui/x-data-grid';
 import {
   Box,
+  Button,
   Card,
   CardContent,
   Checkbox,
@@ -23,6 +33,7 @@ import useMediaQuery from '@mui/material/useMediaQuery';
 import { alpha, useTheme } from '@mui/material/styles';
 import { brandTokens } from '@/shared/theme/tokens';
 import { appLayout } from './layout-metrics';
+import type { GridFilter } from './use-grid-filtered-rows';
 
 type DataTableCardProps<T extends { id: string }> = {
   title: string;
@@ -30,6 +41,7 @@ type DataTableCardProps<T extends { id: string }> = {
   actions?: ReactNode;
   toolbar?: ReactNode;
   rows: T[];
+  gridFilter?: GridFilter<T>;
   columns: GridColDef<T>[];
   height?: number;
   rowHeight?: DataGridProps<T>['rowHeight'];
@@ -56,6 +68,7 @@ export function DataTableCard<T extends { id: string }>({
   actions,
   toolbar,
   rows,
+  gridFilter,
   columns,
   height = 440,
   rowHeight,
@@ -90,19 +103,38 @@ export function DataTableCard<T extends { id: string }>({
   });
   const shouldRenderDesktopGrid = !usesMobileCards || isDesktopGridViewport;
   const shouldRenderMobileCards = usesMobileCards && !isDesktopGridViewport;
+  // 열 필터가 적용된 동안에는 모바일에서도 데이터 갱신 시 같은 필터를 다시 계산한다.
+  const mountGrid = shouldRenderDesktopGrid || Boolean(gridFilter?.model);
+  const apiRef = useGridApiRef();
+  const updateFilter = gridFilter?.update;
+  useLayoutEffect(() => {
+    if (!mountGrid || !updateFilter || !apiRef.current) {
+      return;
+    }
+    const readFilteredRows = () => {
+      updateFilter(
+        gridFilterModelSelector(apiRef),
+        gridFilteredSortedRowIdsSelector(apiRef)
+      );
+    };
+    readFilteredRows();
+    return apiRef.current.subscribeEvent('filteredRowsSet', readFilteredRows);
+  }, [apiRef, mountGrid, updateFilter]);
+
+  const mobileRows = gridFilter?.rows ?? rows;
   // 모바일 카드 목록도 표와 같은 데이터 양을 다루므로, 화면 높이를 밀어내지 않게 자체 페이지를 둔다.
   const mobilePageCount = Math.max(
     1,
-    Math.ceil(rows.length / mobileRowsPerPage)
+    Math.ceil(mobileRows.length / mobileRowsPerPage)
   );
-  const hasMobilePagination = rows.length > 5;
+  const hasMobilePagination = mobileRows.length > 5;
   const visibleMobileRows = useMemo(
     () =>
-      rows.slice(
+      mobileRows.slice(
         mobilePage * mobileRowsPerPage,
         mobilePage * mobileRowsPerPage + mobileRowsPerPage
       ),
-    [mobilePage, mobileRowsPerPage, rows]
+    [mobilePage, mobileRowsPerPage, mobileRows]
   );
   const selectedRowIds = useMemo(() => {
     if (!rowSelectionModel || rowSelectionModel.type !== 'include') {
@@ -398,9 +430,10 @@ export function DataTableCard<T extends { id: string }>({
             ) : null}
           </Stack>
           {toolbar ? <Box sx={{ minWidth: 0 }}>{toolbar}</Box> : null}
-          {shouldRenderDesktopGrid ? (
+          {mountGrid ? (
             <Box
               sx={{
+                display: shouldRenderDesktopGrid ? 'block' : 'none',
                 width: '100%',
                 minWidth: 0,
                 height,
@@ -409,6 +442,7 @@ export function DataTableCard<T extends { id: string }>({
               }}
             >
               <DataGrid
+                apiRef={apiRef}
                 rows={rows}
                 columns={responsiveColumns}
                 columnBufferPx={4096}
@@ -416,6 +450,7 @@ export function DataTableCard<T extends { id: string }>({
                 getRowHeight={getRowHeight}
                 pageSizeOptions={[5, 10, 20]}
                 initialState={{
+                  filter: { filterModel: gridFilter?.model },
                   pagination: {
                     paginationModel: {
                       pageSize: 5,
@@ -424,6 +459,7 @@ export function DataTableCard<T extends { id: string }>({
                   }
                 }}
                 disableRowSelectionOnClick
+                disableRowSelectionExcludeModel={Boolean(gridFilter)}
                 checkboxSelection={checkboxSelection}
                 rowSelectionModel={rowSelectionModel}
                 onRowSelectionModelChange={onRowSelectionModelChange}
@@ -508,7 +544,12 @@ export function DataTableCard<T extends { id: string }>({
           ) : null}
           {shouldRenderMobileCards ? (
             <Box sx={{ minWidth: 0 }}>
-              {rows.length > 0 ? (
+              {gridFilter?.model ? (
+                <Button size="small" onClick={() => gridFilter.update()}>
+                  열 필터 해제
+                </Button>
+              ) : null}
+              {mobileRows.length > 0 ? (
                 <Stack spacing={1.25}>
                   {visibleMobileRows.map((row) => {
                     const selectable = readMobileRowSelectable(row);
@@ -537,7 +578,7 @@ export function DataTableCard<T extends { id: string }>({
                     >
                       <TablePagination
                         component="div"
-                        count={rows.length}
+                        count={mobileRows.length}
                         page={mobilePage}
                         rowsPerPage={mobileRowsPerPage}
                         rowsPerPageOptions={[5, 10, 20]}

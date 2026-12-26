@@ -1,5 +1,6 @@
 'use client';
 
+import { useWorkspaceAccess } from '@/shared/auth/auth-provider';
 import type { Route } from 'next';
 import Link from 'next/link';
 import {
@@ -22,6 +23,7 @@ import { appLayout } from '@/shared/ui/layout-metrics';
 import { ResponsiveFilterPanel } from '@/shared/ui/responsive-filter-panel';
 import { SectionCard } from '@/shared/ui/section-card';
 import { StatusChip } from '@/shared/ui/status-chip';
+import { readJournalAdjustmentEligibility } from '../model/journal-entry-adjustment-eligibility';
 
 export type JournalEntriesTableFilters = {
   keyword: string;
@@ -409,7 +411,11 @@ function JournalEntryDetailCard({
   onReverse: () => void;
   onCorrect: () => void;
 }) {
-  const canAdjust = entry.status === 'POSTED' && Boolean(adjustmentPeriod);
+  const { canManage } = useWorkspaceAccess();
+  const { canReverse, canCorrect } = readJournalAdjustmentEligibility(
+    entry,
+    canManage ? adjustmentPeriod : null
+  );
 
   return (
     <SectionCard
@@ -459,7 +465,7 @@ function JournalEntryDetailCard({
             <Button
               size="small"
               variant="outlined"
-              disabled={!canAdjust}
+              disabled={!canReverse}
               onClick={onReverse}
             >
               반전 전표
@@ -467,7 +473,7 @@ function JournalEntryDetailCard({
             <Button
               size="small"
               variant="contained"
-              disabled={!canAdjust}
+              disabled={!canCorrect}
               onClick={onCorrect}
             >
               정정 전표
@@ -476,11 +482,22 @@ function JournalEntryDetailCard({
         </Stack>
 
         <Typography variant="caption" color="text.secondary">
-          {entry.status !== 'POSTED'
-            ? '이미 반전 또는 정정 처리된 전표는 추가 조정 대상이 아닙니다.'
-            : adjustmentPeriod
-              ? `${adjustmentPeriod.monthLabel} 운영 기간을 기본 기준으로 조정 전표를 생성할 수 있습니다.`
-              : '전표 입력 가능한 운영 기간이 없어 조정 전표를 시작할 수 없습니다.'}
+          {entry.sourceKind === 'OPENING_BALANCE' ||
+          entry.sourceKind === 'CARRY_FORWARD'
+            ? '기초 잔액과 이월은 일반 전표 조정으로 변경할 수 없습니다.'
+            : entry.reversesJournalEntryId
+              ? '반전 전표는 다시 반전하거나 정정할 수 없습니다. 필요한 거래는 새로 등록하세요.'
+              : entry.status !== 'POSTED'
+                ? '이미 반전 또는 정정 처리된 전표는 추가 조정 대상이 아닙니다.'
+                : !canManage
+                  ? '전표 반전과 정정은 소유자와 관리자만 실행할 수 있습니다.'
+                  : canReverse
+                    ? entry.hasPostedRepayment
+                      ? '상환 일정에 연결된 전표는 먼저 반전한 뒤 부채 관리에서 일정을 다시 처리하세요.'
+                      : canCorrect
+                        ? `${adjustmentPeriod?.monthLabel}에 반전 또는 정정 전표를 생성할 수 있습니다.`
+                        : `원전표의 운영 월이 달라 ${adjustmentPeriod?.monthLabel}에는 반전 전표만 생성할 수 있습니다.`
+                    : '전표 입력 가능한 운영 기간이 없어 조정 전표를 시작할 수 없습니다.'}
         </Typography>
 
         {hasAdjustmentMetadata(entry) ? (

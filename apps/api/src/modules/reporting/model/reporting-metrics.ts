@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import type {
   AccountSubjectKind,
   AccountingPeriodStatus
@@ -16,7 +17,41 @@ export type JournalLineMetricInput = {
   };
 };
 
-export type PlanItemMetricInput = {
+export const planMatchInclude = {
+  matchedCollectedTransaction: {
+    select: { status: true, postedJournalEntry: { select: { id: true } } }
+  }
+} as const;
+
+export type PlanMatch = {
+  matchedCollectedTransaction?: {
+    status: string;
+    postedJournalEntry?: { id: string } | null;
+  } | null;
+};
+
+export function hasPendingMatch(item: PlanMatch) {
+  const match = item.matchedCollectedTransaction;
+  return (
+    !!match &&
+    !match.postedJournalEntry &&
+    ['COLLECTED', 'REVIEWED', 'READY_TO_POST'].includes(match.status)
+  );
+}
+
+export function resolveReportingCash(input: {
+  basisStatus: string;
+  targetClosingSnapshot: { cashBalanceWon: number } | null;
+  currentFundingBalanceWon: number;
+}) {
+  if (input.basisStatus !== 'OFFICIAL_LOCKED')
+    return input.currentFundingBalanceWon;
+  if (!input.targetClosingSnapshot)
+    throw new ConflictException('잠금 기간의 마감 스냅샷을 찾을 수 없습니다.');
+  return input.targetClosingSnapshot.cashBalanceWon;
+}
+
+export type PlanItemMetricInput = PlanMatch & {
   plannedAmount: number;
   status: 'DRAFT' | 'MATCHED' | 'CONFIRMED' | 'SKIPPED' | 'EXPIRED';
   ledgerTransactionTypeId: string;
@@ -62,6 +97,15 @@ export function summarizeJournalLines(lines: JournalLineMetricInput[]) {
   );
 }
 
+export function isRemainingPlan(
+  item: PlanMatch & Pick<PlanItemMetricInput, 'status'>
+) {
+  return (
+    item.status === 'DRAFT' ||
+    (item.status === 'MATCHED' && !hasPendingMatch(item))
+  );
+}
+
 export function summarizeRemainingPlanItems(input: {
   planItems: PlanItemMetricInput[];
   ledgerTransactionTypes: LedgerTransactionTypeMetricInput[];
@@ -72,11 +116,7 @@ export function summarizeRemainingPlanItems(input: {
 
   return input.planItems.reduce(
     (summary, item) => {
-      if (
-        item.status === 'CONFIRMED' ||
-        item.status === 'SKIPPED' ||
-        item.status === 'EXPIRED'
-      ) {
+      if (!isRemainingPlan(item)) {
         return summary;
       }
 

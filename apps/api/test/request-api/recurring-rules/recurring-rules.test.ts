@@ -82,6 +82,36 @@ test('POST /recurring-rules returns 400 when the request body fails DTO validati
   }
 });
 
+test('POST /recurring-rules rejects invalid calendar dates and reversed ranges before persisting a rule', async () => {
+  const context = await createRequestTestContext();
+  try {
+    const initialCount = context.state.recurringRules.length;
+    for (const dates of [
+      { startDate: '2026-02-29' },
+      { startDate: '2026-03-10', endDate: '2026-04-31' },
+      { startDate: '2026-03-10', endDate: '2026-03-09' }
+    ]) {
+      const response = await context.request('/recurring-rules', {
+        method: 'POST',
+        headers: context.authHeaders(),
+        body: {
+          title: '월 이용료',
+          fundingAccountId: 'acc-1',
+          categoryId: 'cat-1',
+          amountWon: 12_000,
+          frequency: RecurrenceFrequency.MONTHLY,
+          dayOfMonth: 10,
+          ...dates
+        }
+      });
+      assert.equal(response.status, 400);
+      assert.equal(context.state.recurringRules.length, initialCount);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test('POST /recurring-rules returns 404 when the category is outside the current user scope', async () => {
   const context = await createRequestTestContext();
 

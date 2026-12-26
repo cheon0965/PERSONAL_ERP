@@ -4,15 +4,12 @@ import { getTodayDateInputValue } from '@/shared/lib/date-input';
 import { createPositiveMoneyWonSchema } from '@/shared/lib/money';
 import type { ManagedRecurringRuleDetailItem } from '../api/recurring-rules.api';
 
-const optionalDayOfMonthSchema = z.preprocess(
-  (value) => (value === '' ? undefined : value),
-  z.coerce
-    .number()
-    .int()
-    .min(1, '일자는 1 이상이어야 합니다.')
-    .max(31, '일자는 31 이하여야 합니다.')
-    .optional()
-);
+const optionalDayOfMonthSchema = z
+  .number()
+  .int()
+  .min(1, '일자는 1 이상이어야 합니다.')
+  .max(31, '일자는 31 이하여야 합니다.')
+  .optional();
 
 export const recurringRuleSchema = z.object({
   title: z.string().trim().min(2, '제목은 2자 이상이어야 합니다.'),

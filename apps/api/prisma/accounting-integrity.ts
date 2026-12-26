@@ -1,3 +1,4 @@
+import { parseDatabaseOptions } from './database-options';
 import {
   AccountingPeriodStatus,
   AuditActorType,
@@ -11,6 +12,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { addMoneyWon, subtractMoneyWon } from '@personal-erp/money';
+import { EFFECTIVE_JOURNAL_ENTRY_STATUSES } from '../src/common/accounting/journal-entry-status';
 import { fromPrismaMoneyWon } from '../src/common/money/prisma-money';
 import {
   aggregateClosingSnapshotLines,
@@ -95,8 +97,10 @@ async function readLedgerContext(client: PrismaLike, ledgerId: string) {
         },
         carryForwardTargetRecord: true,
         journalEntries: {
-          where: { status: 'POSTED' },
+          where: { status: { in: [...EFFECTIVE_JOURNAL_ENTRY_STATUSES] } },
           include: {
+            sourceCollectedTransaction: { select: { amount: true } },
+            correctsJournalEntry: { select: { periodId: true } },
             lines: {
               include: { accountSubject: true, fundingAccount: true }
             }
@@ -138,20 +142,20 @@ export async function auditAccountingIntegrity(
     return summarizeLedgerAudit(ledgerId, context.periods.length, findings);
   }
 
-  let previousClosing:
-    | {
-        periodId: string;
-        snapshotId: string;
-        lines: AggregatedClosingSnapshotLine[];
-        totals: ReturnType<typeof summarizeClosingSnapshot>;
-      }
-    | null = null;
+  let previousClosing: {
+    periodId: string;
+    snapshotId: string;
+    lines: AggregatedClosingSnapshotLine[];
+    totals: ReturnType<typeof summarizeClosingSnapshot>;
+  } | null = null;
 
   for (let index = 0; index < context.periods.length; index += 1) {
     const period = context.periods[index];
     if (!period) continue;
     const previousPeriod = context.periods[index - 1] ?? null;
-    let openingLines = mapSnapshotLines(period.openingBalanceSnapshot?.lines ?? []);
+    let openingLines = mapSnapshotLines(
+      period.openingBalanceSnapshot?.lines ?? []
+    );
 
     if (index === 0) {
       if (!period.openingBalanceSnapshot) {
@@ -265,13 +269,37 @@ export async function auditAccountingIntegrity(
         (sum, line) => addMoneyWon(sum, fromPrismaMoneyWon(line.creditAmount)),
         0
       );
+      if (
+        entry.correctsJournalEntry &&
+        entry.correctsJournalEntry.periodId !== period.id
+      ) {
+        addFinding(
+          'BLOCKER',
+          'CROSS_PERIOD_CORRECTION',
+          period.id,
+          `정정 전표 ${entry.entryNumber}의 귀속 월이 원전표와 다릅니다. 원기간의 마감 및 이월액을 확인하세요.`
+        );
+      }
+      if (entry.sourceCollectedTransaction) {
+        const amount = fromPrismaMoneyWon(
+          entry.sourceCollectedTransaction.amount
+        );
+        if (amount !== debit || amount !== credit) {
+          addFinding(
+            'BLOCKER',
+            'SOURCE_AMOUNT_MISMATCH',
+            period.id,
+            `전표 ${entry.entryNumber}의 차변·대변과 수집 거래 ${entry.sourceCollectedTransactionId}의 금액이 일치하지 않습니다.`
+          );
+        }
+      }
       if (debit !== credit) {
         journalsBalanced = false;
         addFinding(
           'BLOCKER',
           'POSTED_JOURNAL_UNBALANCED',
           period.id,
-          `POSTED 전표 ${entry.entryNumber}의 차변과 대변이 일치하지 않습니다.`
+          `${entry.status} 전표 ${entry.entryNumber}의 차변과 대변이 일치하지 않습니다.`
         );
       }
     }
@@ -299,7 +327,7 @@ export async function auditAccountingIntegrity(
         'BLOCKER',
         'RECALCULATED_CLOSING_UNBALANCED',
         period.id,
-        `원장과 POSTED 전표에서 재계산한 마감 차액이 ${closingDifference}원입니다.`
+        `원장과 유효 전표에서 재계산한 마감 차액이 ${closingDifference}원입니다.`
       );
       previousClosing = null;
       continue;
@@ -317,9 +345,7 @@ export async function auditAccountingIntegrity(
         continue;
       }
 
-      if (
-        !sameClosingSnapshot(period.closingSnapshot, closingLines, totals)
-      ) {
+      if (!sameClosingSnapshot(period.closingSnapshot, closingLines, totals)) {
         addFinding(
           'REPAIRABLE',
           'CLOSING_SNAPSHOT_STALE',
@@ -336,7 +362,8 @@ export async function auditAccountingIntegrity(
           totals
         });
         if (
-          period.financialStatementSnapshots.length !== STATEMENT_KINDS.length ||
+          period.financialStatementSnapshots.length !==
+            STATEMENT_KINDS.length ||
           period.financialStatementSnapshots.some(
             (snapshot) =>
               stableJson(snapshot.payload) !==
@@ -387,14 +414,12 @@ async function repairLedger(
       throw new Error('장부 또는 3100 순자산 계정 기준이 유효하지 않습니다.');
     }
 
-    let previousClosing:
-      | {
-          periodId: string;
-          snapshotId: string;
-          lines: AggregatedClosingSnapshotLine[];
-          totals: ReturnType<typeof summarizeClosingSnapshot>;
-        }
-      | null = null;
+    let previousClosing: {
+      periodId: string;
+      snapshotId: string;
+      lines: AggregatedClosingSnapshotLine[];
+      totals: ReturnType<typeof summarizeClosingSnapshot>;
+    } | null = null;
     let changedPeriods = 0;
     let changedStatements = 0;
 
@@ -431,7 +456,9 @@ async function repairLedger(
         }
       } else {
         if (!previousPeriod || !previousClosing) {
-          throw new Error('직전 마감 기준이 없어 차기 이월을 복구할 수 없습니다.');
+          throw new Error(
+            '직전 마감 기준이 없어 차기 이월을 복구할 수 없습니다.'
+          );
         }
         const expectedOpening = buildCarryForwardLines(
           previousClosing.lines,
@@ -619,6 +646,9 @@ function buildExpectedStatementPayloads(input: {
     })),
     journalLines: input.period.journalEntries.flatMap((entry) =>
       entry.lines.map((line) => ({
+        id: line.id,
+        journalEntryId: entry.id,
+        journalEntry: { sourceKind: entry.sourceKind },
         debitAmount: fromPrismaMoneyWon(line.debitAmount),
         creditAmount: fromPrismaMoneyWon(line.creditAmount),
         accountSubject: line.accountSubject,
@@ -655,7 +685,9 @@ function mapSnapshotLines(
   }));
 }
 
-function calculateOpeningDifference(lines: ReturnType<typeof mapSnapshotLines>) {
+function calculateOpeningDifference(
+  lines: ReturnType<typeof mapSnapshotLines>
+) {
   return subtractMoneyWon(
     sumLines(lines, 'ASSET'),
     addMoneyWon(sumLines(lines, 'LIABILITY'), sumLines(lines, 'EQUITY'))
@@ -682,7 +714,9 @@ function sumLines(
 
 function mergeNetAssetsAdjustment(
   lines: ReturnType<typeof mapSnapshotLines>,
-  subject: NonNullable<Awaited<ReturnType<typeof readLedgerContext>>['netAssetsSubject']>,
+  subject: NonNullable<
+    Awaited<ReturnType<typeof readLedgerContext>>['netAssetsSubject']
+  >,
   adjustment: number
 ) {
   const next = lines.map((line) => ({ ...line }));
@@ -711,7 +745,9 @@ function mergeNetAssetsAdjustment(
 function buildCarryForwardLines(
   closingLines: AggregatedClosingSnapshotLine[],
   periodPnLAmount: number,
-  subject: NonNullable<Awaited<ReturnType<typeof readLedgerContext>>['netAssetsSubject']>
+  subject: NonNullable<
+    Awaited<ReturnType<typeof readLedgerContext>>['netAssetsSubject']
+  >
 ) {
   const carryable = closingLines
     .filter((line) =>
@@ -755,7 +791,9 @@ async function replaceOpeningLines(
 }
 
 function sameClosingSnapshot(
-  stored: Awaited<ReturnType<typeof readLedgerContext>>['periods'][number]['closingSnapshot'] & {},
+  stored: Awaited<
+    ReturnType<typeof readLedgerContext>
+  >['periods'][number]['closingSnapshot'] & {},
   expectedLines: AggregatedClosingSnapshotLine[],
   expectedTotals: ReturnType<typeof summarizeClosingSnapshot>
 ) {
@@ -808,7 +846,9 @@ function isImmediatelyFollowing(
   previous: { year: number; month: number },
   next: { year: number; month: number }
 ) {
-  return previous.year * 12 + previous.month + 1 === next.year * 12 + next.month;
+  return (
+    previous.year * 12 + previous.month + 1 === next.year * 12 + next.month
+  );
 }
 
 function isValidNetAssetsSubject(
@@ -816,10 +856,10 @@ function isValidNetAssetsSubject(
 ): subject is NonNullable<typeof subject> {
   return Boolean(
     subject &&
-      subject.isActive &&
-      subject.subjectKind === 'EQUITY' &&
-      subject.statementType === 'BALANCE_SHEET' &&
-      subject.normalSide === 'CREDIT'
+    subject.isActive &&
+    subject.subjectKind === 'EQUITY' &&
+    subject.statementType === 'BALANCE_SHEET' &&
+    subject.normalSide === 'CREDIT'
   );
 }
 
@@ -886,32 +926,19 @@ async function installClosingEquationConstraint(prisma: PrismaClient) {
   return true;
 }
 
-function readFlagValue(name: string) {
-  const index = process.argv.indexOf(name);
-  return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
 async function main() {
-  const apply = process.argv.includes('--apply');
-  const reason = readFlagValue('--reason');
-  const confirmed = process.argv.includes(
-    '--confirm-official-snapshot-rewrite'
-  );
-  if (apply && (!reason || !confirmed)) {
-    throw new Error(
-      '복구 적용에는 --reason과 --confirm-official-snapshot-rewrite가 필요합니다.'
-    );
-  }
-
+  const { apply, reason, ledgerId, reportPath, failOnFindings } =
+    parseDatabaseOptions('accounting');
   const prisma = new PrismaClient();
   const runId = randomUUID();
   try {
-    const ledgerId = readFlagValue('--ledger-id');
     const ledgers = await prisma.ledger.findMany({
       where: ledgerId ? { id: ledgerId } : undefined,
       select: { id: true },
       orderBy: { id: 'asc' }
     });
+    if (ledgerId && ledgers.length === 0)
+      throw new Error('지정한 장부를 찾을 수 없습니다.');
     const before = [] as LedgerAudit[];
     for (const ledger of ledgers) {
       before.push(await auditAccountingIntegrity(prisma, ledger.id));
@@ -932,13 +959,15 @@ async function main() {
       }
     }
 
-    const ledgersAfter = [] as LedgerAudit[];
-    for (const ledger of ledgers) {
-      ledgersAfter.push(await auditAccountingIntegrity(prisma, ledger.id));
+    const ledgersAfter: LedgerAudit[] = [];
+    for (const audit of before) {
+      ledgersAfter.push(
+        apply ? await auditAccountingIntegrity(prisma, audit.ledgerId) : audit
+      );
     }
     const remainingFindings = ledgersAfter.flatMap((item) => item.findings);
     let closingEquationConstraintInstalled = false;
-    if (apply && remainingFindings.length === 0) {
+    if (apply && !ledgerId && remainingFindings.length === 0) {
       closingEquationConstraintInstalled =
         await installClosingEquationConstraint(prisma);
     }
@@ -948,19 +977,18 @@ async function main() {
       mode: apply ? 'REPAIR' : 'AUDIT',
       generatedAt: new Date().toISOString(),
       ledgerId: ledgerId ?? null,
-      ledgers: apply ? ledgersAfter : before,
+      ledgers: ledgersAfter,
       repairedLedgerIds,
       skippedLedgerIds,
       closingEquationConstraintInstalled
     };
     const output = `${JSON.stringify(report, null, 2)}\n`;
-    const reportPath = readFlagValue('--report');
     if (reportPath) {
       await writeFile(reportPath, output, 'utf8');
     }
     process.stdout.write(output);
     if (
-      (process.argv.includes('--fail-on-findings') || apply) &&
+      (failOnFindings || apply) &&
       report.ledgers.some(
         (item) => item.blockerCount > 0 || item.repairableCount > 0
       )

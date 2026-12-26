@@ -60,8 +60,8 @@ jobs:
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
 
-      - name: Run browser smoke E2E
-        run: npm run test:e2e:smoke:build:browser
+      - name: Run full browser E2E suite against the production build
+        run: npm run test:e2e:build:browser
 
       - name: Upload Playwright artifacts
         if: failure()

@@ -7,7 +7,7 @@ type LedgerTransactionFlowKind =
   | 'OPENING_BALANCE'
   | 'CARRY_FORWARD';
 
-const MAX_OCCURRENCE_ITERATIONS = 400;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function resolveLedgerTransactionTypeId(
   explicitType: {
@@ -72,20 +72,14 @@ function buildWeeklyDates(
   const periodEndDay = toUtcDateOnly(periodEndExclusive);
   const dates: Date[] = [];
 
-  let cursor = start;
-  for (
-    let iteration = 0;
-    iteration < MAX_OCCURRENCE_ITERATIONS && cursor < periodEndDay;
-    iteration += 1
-  ) {
-    if (
-      cursor >= periodStartDay &&
-      cursor < periodEndDay &&
-      (!ruleEnd || cursor <= ruleEnd)
-    ) {
-      dates.push(cursor);
-    }
-
+  // 규칙의 나이와 무관하게 조회 기간에 걸치는 첫 주부터 계산한다.
+  const elapsedWeeks = Math.max(
+    0,
+    Math.ceil((periodStartDay.getTime() - start.getTime()) / (7 * DAY_MS))
+  );
+  let cursor = addDays(start, elapsedWeeks * 7);
+  while (cursor < periodEndDay && (!ruleEnd || cursor <= ruleEnd)) {
+    dates.push(cursor);
     cursor = addDays(cursor, 7);
   }
 
@@ -106,31 +100,25 @@ function buildMonthlyLikeDates(
   const ruleEnd = rule.endDate ? toUtcDateOnly(rule.endDate) : null;
   const periodStartDay = toUtcDateOnly(periodStart);
   const periodEndDay = toUtcDateOnly(periodEndExclusive);
-  const preferredDay = rule.dayOfMonth ?? start.getUTCDate();
+  const preferredDay = Math.max(1, rule.dayOfMonth ?? start.getUTCDate());
   const dates: Date[] = [];
 
+  const elapsedMonths =
+    (periodStartDay.getUTCFullYear() - start.getUTCFullYear()) * 12 +
+    periodStartDay.getUTCMonth() -
+    start.getUTCMonth();
+  const intervals = Math.max(0, Math.floor(elapsedMonths / monthInterval));
   let cursor = createMonthDate(
     start.getUTCFullYear(),
-    start.getUTCMonth(),
+    start.getUTCMonth() + intervals * monthInterval,
     preferredDay
   );
-  if (cursor < start) {
+  if (cursor < start || cursor < periodStartDay) {
     cursor = addMonths(cursor, monthInterval, preferredDay);
   }
 
-  for (
-    let iteration = 0;
-    iteration < MAX_OCCURRENCE_ITERATIONS && cursor < periodEndDay;
-    iteration += 1
-  ) {
-    if (
-      cursor >= periodStartDay &&
-      cursor < periodEndDay &&
-      (!ruleEnd || cursor <= ruleEnd)
-    ) {
-      dates.push(cursor);
-    }
-
+  while (cursor < periodEndDay && (!ruleEnd || cursor <= ruleEnd)) {
+    dates.push(cursor);
     cursor = addMonths(cursor, monthInterval, preferredDay);
   }
 
@@ -144,7 +132,7 @@ function toUtcDateOnly(value: Date) {
 }
 
 function addDays(value: Date, days: number) {
-  return new Date(value.getTime() + days * 24 * 60 * 60 * 1000);
+  return new Date(value.getTime() + days * DAY_MS);
 }
 
 function addMonths(value: Date, months: number, preferredDay: number) {

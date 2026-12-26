@@ -98,8 +98,19 @@ test('Real API/DB integration covers register -> verify-email -> login -> auth/m
       await context.prisma.accountSubject.count({
         where: { ledgerId: membership.tenant.defaultLedgerId }
       }),
-      19
+      20
     );
+    const borrowings = await context.prisma.accountSubject.findUniqueOrThrow({
+      where: {
+        ledgerId_code: {
+          ledgerId: membership.tenant.defaultLedgerId,
+          code: '2200'
+        }
+      }
+    });
+    assert.equal(borrowings.name, '차입금');
+    assert.equal(borrowings.subjectKind, 'LIABILITY');
+    assert.equal(borrowings.normalSide, 'CREDIT');
     assert.equal(
       await context.prisma.ledgerTransactionType.count({
         where: { ledgerId: membership.tenant.defaultLedgerId }

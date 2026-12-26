@@ -1,5 +1,7 @@
 'use client';
 
+import { invalidateWorkspaceQueries } from '@/shared/api/invalidate-workspace-queries';
+
 import * as React from 'react';
 import type { Route } from 'next';
 import Link from 'next/link';
@@ -68,10 +70,10 @@ const vehicleFuelLogFormSchema = z.object({
   vehicleId: z.string().trim().min(1, '차량을 선택해 주세요.'),
   filledOn: z.string().trim().min(1, '주유일을 입력해 주세요.'),
   odometerKm: z.coerce
-    .number()
+    .number<number>()
     .int()
     .min(0, '주유 시점 주행거리는 0 이상이어야 합니다.'),
-  liters: z.coerce.number().positive('주유량은 0보다 커야 합니다.'),
+  liters: z.coerce.number<number>().positive('주유량은 0보다 커야 합니다.'),
   amountWon: createNonNegativeMoneyWonSchema(
     '주유 금액은 0 이상이어야 합니다.'
   ),
@@ -223,12 +225,7 @@ export function VehicleFuelLogForm({
       );
 
       if (!webRuntime.demoFallbackEnabled) {
-        await queryClient.invalidateQueries({
-          queryKey: vehicleFuelLogsQueryKey
-        });
-        await queryClient.invalidateQueries({
-          queryKey: vehicleOperatingSummaryQueryKey
-        });
+        await invalidateWorkspaceQueries(queryClient, 'transactions');
       }
     }
   });

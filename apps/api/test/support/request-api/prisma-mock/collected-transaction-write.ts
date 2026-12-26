@@ -502,6 +502,7 @@ export function createCollectedTransactionWriteMethods(
         id?: string;
         tenantId?: string;
         ledgerId?: string;
+        periodId?: string | null;
         matchedPlanItemId?: string | null;
         importBatchId?: string | null;
         importedRowId?: string | null;
@@ -563,6 +564,8 @@ export function createCollectedTransactionWriteMethods(
             matchesId &&
             matchesTenant &&
             matchesLedger &&
+            (args.where?.periodId === undefined ||
+              candidate.periodId === args.where.periodId) &&
             matchesMatchedPlanItem &&
             matchesImportBatch &&
             matchesImportedRow &&
@@ -629,6 +632,7 @@ export function createCollectedTransactionWriteMethods(
         id?: string | { in?: string[] };
         tenantId?: string;
         ledgerId?: string;
+        periodId?: string | null;
         importBatchId?: string | null;
         status?: {
           in?: CollectedTransactionStatus[];
@@ -658,6 +662,8 @@ export function createCollectedTransactionWriteMethods(
             matchesId &&
             matchesTenant &&
             matchesLedger &&
+            (args.where?.periodId === undefined ||
+              candidate.periodId === args.where.periodId) &&
             matchesImportBatch &&
             matchesStatus
           );

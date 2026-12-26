@@ -26,6 +26,7 @@
 
 ## 대표 심화 검증
 
+- `npm run test:e2e:build:browser`
 - `npm run test:e2e:smoke:build:browser`
 - `npm run test:e2e`
 - `npm run test:prisma`
@@ -33,15 +34,43 @@
 
 설명:
 
-- `npm run test:e2e:smoke:build:browser`는 CI와 동일한 루트 래퍼 명령이며, 내부적으로 Web 워크스페이스의 브라우저 빌드 스모크를 호출합니다.
+- `npm run test:e2e:build:browser`는 웹을 빌드한 뒤 Playwright 브라우저 테스트를 모두 실행합니다. CI와 로컬의 `e2e-smoke` 작업이 이 명령을 사용합니다.
+- `npm run test:e2e:smoke:build:browser`는 빠른 확인을 위해 같은 빌드 방식으로 `@smoke`가 붙은 시나리오만 실행합니다.
 - 이 명령은 로그인/세션 복원/운영 체크리스트/현재 작업 기준 대체 응답까지 포함한 브라우저 빌드 스모크를 다시 확인합니다.
 - `npm run test:e2e:smoke:build`는 브라우저 없는 in-process `Next.js` production 빌드/start 경로와 health 라우트 기준 최소 HTTP 스모크를 별도로 확인할 때 사용합니다.
 - `npm run test:e2e`는 기준 데이터 CRUD, 반복 규칙 CRUD까지 포함한 전체 브라우저 대표 흐름 검증입니다.
-- `npm run test:prisma`는 기본 루프와 분리된 실DB Prisma/HTTP 통합 검증이며, Docker 기반 disposable MySQL을 띄운 뒤 `prisma generate -> prisma migrate deploy -> minimal fixture seed -> UUID 범위 fixture/test -> teardown`을 한 명령으로 수행합니다. 현재는 collected transaction repository boundary 1개, 실제 API/DB 인증 흐름 1개, 월 운영 워크플로 4개를 포함합니다. 워크플로는 `운영기간 open -> 업로드 배치 -> 수집 -> 전표 확정 -> close`, `반복규칙 -> plan item 생성 -> import collect 자동 매칭 -> confirm -> 재무제표 생성`, `close -> 재무제표 생성 -> reopen -> 전표 reverse/correct`, `carry-forward 생성 이후 source period reopen 409 보호` 시나리오를 검증합니다.
+- `npm run test:prisma`는 기본 루프와 분리된 실DB Prisma/HTTP 통합 검증이며, Docker 기반 disposable MySQL을 띄운 뒤 `prisma generate -> prisma migrate deploy -> minimal fixture seed -> UUID 범위 fixture/test -> teardown`을 한 명령으로 수행합니다. 저장소 경계와 인증, 월 운영 흐름, 재마감과 이월, 확정과 수정이 겹치는 경우, 양방향 이체와 초기 잔액, 다른 사용자를 보존하는 데모 초기화, 마지막 활성 소유자 보호, 두 사업장 격리, 상환 재처리와 보고서 대조를 포함한 13건을 검증합니다.
 - `npm run audit:runtime:full`은 allowlist 적용 없이 현재 런타임 advisory 전체를 다시 확인할 때 사용하는 follow-up 명령입니다.
 - 현재 기본 `npm run test`에서는 Prisma 통합 테스트가 안내 문구와 함께 skip됩니다.
 
-## 2026-06-22 최종 점검
+## 2026-12-26 전수 재점검
+
+[ERP 전수점검 보고서](./ERP_REVIEW_2026-12-26.md)에 업무별 결과와 도입 조건을 정리했습니다. 아래 수치는 같은 날 1차 점검에 이어 추가 개선을 반영한 결과입니다. 두 차례의 테스트 수는 중복되므로 합산하지 않습니다.
+
+- 기준 커밋 `a0da8a980711`의 작업본을 격리된 경로에 복사하고 Node.js 22.24.0과 npm 10.9.11을 사용했습니다. 저장소의 모든 파일 작업에 UTF-8을 사용하며, 인계와 후속 점검에도 같은 규칙을 적용합니다.
+- `check:quick` 통과를 확인했습니다. Markdown 64개에서 명령 참조 352개를 검사했고, 웹 경로 61개와 API 작업 137개를 문서와 대조했습니다. 승격 모듈 11개의 구조, 원 단위 금액 연산, 서식, ESLint와 타입 검사도 통과했습니다.
+- `npm run test`에서 루트 1건, Web 58건, API 425건이 통과했습니다. 기본 실행에서 건너뛴 DB 테스트 13건은 `npm run test:prisma`에서 임시 MySQL 8.4에 마이그레이션 34개를 적용한 뒤 전부 통과했습니다. 두 실행을 합쳐 497건이며 브라우저 검증은 별도입니다.
+- `npm run build`와 운영용 Docker 이미지 3개를 빌드했습니다. `npm run ci:local:e2e-smoke`에서 모의 API를 사용한 Playwright 25건이 통과했습니다. 모바일 목록과 필터 선택, 업로드·확정, 권한·메뉴 조회 실패, 세션 복원, 화면 이동 후 잔액 갱신을 포함합니다.
+- 별도 Compose 프로젝트에서 실제 API와 MySQL에 연결했습니다. Chromium에서 로그인하고 API로 시험 거래를 만든 뒤 64개 화면 경로를 방문했습니다. 동적 경로에는 시험 장부의 실제 ID를 넣었습니다. 계정 설정에서 프로필로 이동하는 정상 리디렉션 외에 예기치 않은 전환이나 페이지 오류가 없었습니다. 문서 검사 대상 61개 경로에 공개 홈, 로그인, 설정 진입점을 더한 범위입니다. 각 화면의 모든 수정 작업을 반복한 검사는 아닙니다.
+- CSV 업로드에서 지출을 수집해 확정하고 월 마감과 4종 재무제표 생성, 이월을 실행했습니다. 1,000,000원에서 84,000원을 지출한 뒤 마감 자산, 다음 달 기초 현금·순자산, 대시보드 현금이 모두 916,000원이었습니다.
+- 두 사업장 간 거래·일정·메모·CSV를 분리하고 마지막 소유자 보호와 권한 거부를 확인했습니다. 상환 확정·반전·재확정을 같은 달과 이월 후 다음 달에서 확인했습니다. 5월 마감 스냅샷을 보존하고 6월에 반전과 재확정을 마친 결과 6월 마감 자산 1,900,000원, 부채 410,000원, 6월 손익 0원이었습니다.
+- 운영 의존성 감사 `npm run audit:runtime`과 `npm run audit:runtime:full`에서 알려진 취약점은 0건이고 예외 목록은 비어 있습니다. 실제 운영·개발 장부와 공개 배포 환경은 변경하지 않았습니다.
+- `npm run ci:local:docker`에서 Semgrep은 파일 875개에 규칙 269개를 적용해 발견 사항 0건, Gitleaks는 노출 탐지 0건이었습니다. Semgrep에서 패턴 제외 2개, 크기 제한 1개, 무시 규칙 19개가 집계됐습니다. 로컬 환경 파일과 Git 이력은 해당 사본 검사 범위에서 제외했습니다.
+
+## 2026-12-26 1차 점검 이력
+
+- `a0da8a980711` 기준 작업본에서 의존성과 잠금 파일을 갱신하고 `npm run audit:runtime`을 다시 실행했습니다. 운영 의존성 취약점은 0건, [감사 예외](../security/runtime-audit-allowlist.json)는 0건입니다.
+- Node.js 22.24.0과 npm 10.9.11 환경에서 잠금 파일로 다시 설치한 뒤 `npm run check:quick`, `npm run build`, `npm run test`가 통과했습니다. 루트 명령 인수 전달 1건, Web 45건, API 379건을 검증했습니다.
+- 기본 실행에서 건너뛴 9건은 별도 MySQL 8.0.42에서 `npm run test:prisma`로 전부 통과했습니다. 위 기본 테스트와 합쳐 434건입니다. 운영 DB와 기존 개발 DB는 변경하지 않았습니다.
+- 기초 2,000,000원에서 지출 84,000원을 반전하고 95,000원을 126,000원으로 정정한 뒤 재마감한 결과 자산은 1,874,000원, 당기손익은 −126,000원이었습니다. 이월한 원전표의 다른 월 전액 대체 요청은 409로 거절됐고 이후 월 역분개는 허용됐습니다.
+- 확정 도중 84,000원을 92,000원으로 수정하면 첫 확정이 409로 종료됩니다. 재시도한 뒤 거래와 전표 양쪽이 모두 92,000원이었습니다. 잘못된 일괄 확정 목록은 400으로 종료되고 전표는 생성되지 않았습니다.
+- 빌드한 웹에서 모의 API를 사용하는 Playwright 전체 22건이 통과했습니다. CI의 `e2e-smoke` 작업도 `npm run test:e2e:build:browser`로 전체 시나리오를 검사하도록 변경했습니다. 이 중 대표 시나리오 8건은 `npm run test:e2e:smoke:build:browser`로도 확인했습니다. 계좌를 지정하지 않은 배치, 필터와 선택 범위, 일괄 등록 중 단건 작업, 이체 등록·수정, 단건 확정 직후 대시보드 갱신을 확인했습니다.
+- 별도 브라우저 점검에서는 세션 복원에 테스트 로그인 결과를 사용하고 거래 요청을 실제 API와 임시 MySQL에 연결했습니다. 100,000원 계좌에서 10,000원을 이체한 뒤 확정하고 마감했습니다. 계좌별 잔액은 90,000원과 10,000원이고 총자산은 1,100,000원으로 유지됐습니다.
+- Docker 발행 태그 조건, Compose 설정, 운영 의존성만 설치한 환경의 모듈 경로를 확인했습니다. Docker 엔진을 사용할 수 없어 이미지 빌드·실행과 Docker 기반 Semgrep·Gitleaks는 검증하지 못했습니다. 기존 장부의 영향 범위는 별도 사본에서 확인해야 합니다.
+- 저장소의 모든 파일 작업은 UTF-8로 처리합니다. 후속 점검과 인계에도 이 규칙을 유지합니다.
+- 아래 날짜별 기록의 취약점 수와 만료일은 당시 검사 결과입니다.
+
+## 2026-06-22 점검
 
 이번 최종 점검의 파일 조회와 수정은 UTF-8 기준으로 수행했습니다.
 
@@ -193,7 +222,7 @@
 - `validate`
   `npm run check:quick`와 `npm run test`를 조합해 포맷, 문서 명령 정합성, 문서 Web/API 표면 정합성, lint, typecheck, 기본 테스트를 확인합니다.
 - `e2e-smoke`
-  `npm run test:e2e:smoke:build:browser`로 CI와 같은 production 빌드/start 기준 브라우저 스모크를 다시 확인합니다.
+  `npm run test:e2e:build:browser`로 프로덕션 빌드에서 전체 브라우저 시나리오를 확인합니다.
 
 - `security-regression`
   `npm run test:security:api`로 인증/세션, 브라우저/API 경계 회귀를 CI에서 다시 확인합니다.
@@ -360,7 +389,7 @@
 - 차량 연료/정비 이력 분리, `GET /vehicles/operating-summary` projection 추가, 차량 `Vehicle` 물리 필드/응답/계약에서 `monthlyExpenseWon` 제거, 차량 연료/정비 이력의 선택적 수집거래 연동과 확정 후 수정 차단, 레거시 `Transaction` 물리 제거와 active reference guard, 메인 월 운영 루프의 `reference-data -> accounting-periods -> insurance/vehicles -> recurring-rules -> plan-items -> collected-transactions/imports -> journal-entries -> financial-statements -> carry-forwards -> forecast` 브라우저 시나리오, `imports -> collected-transactions -> journal-entries` cross-feature 브라우저 시나리오, Next.js ESLint plugin explicit registration까지는 반영됨
 - 이전에 저장소 안 우선순위로 선별했던 작업은 모두 닫혔음
 - `.github/workflows/ci.yml`의 `prisma-integration` job은 disposable MySQL 기반 `npm run test:prisma`로 고정되었으며, Docker 환경 로컬 실행과 GitHub 워크플로 통과 확인까지 완료됨
-- `npm run audit:runtime`는 현재 `high` 기준으로 gate를 걸고 있으며, `security/runtime-audit-allowlist.json`에는 `@nestjs/platform-express -> multer <2.2.0` 경로의 high 5건을 2026-07-19 만료로 추적합니다. 2026-04-22에는 `npm run audit:runtime:full`이 `0 vulnerabilities`였지만, 이후 advisory가 다시 생겼으므로 위 최신 날짜별 보완사항 기록을 우선합니다.
+- `npm run audit:runtime`은 `high` 이상을 차단합니다. 최신 검사 결과는 상단의 날짜별 기록과 [감사 예외 목록](../security/runtime-audit-allowlist.json)을 확인합니다.
 
 ## 2026-04-22 CI/Prisma 증적 확인
 
